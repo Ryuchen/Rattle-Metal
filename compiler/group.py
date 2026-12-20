@@ -236,7 +236,13 @@ def mir_entry(path, name, declared):
 
 
 def body(
-    ir: str | Function, params: list[str], declared: dict, calls=CALLS, result="unit"
+    ir: str | Function,
+    params: list[str],
+    declared: dict,
+    calls=CALLS,
+    result="unit",
+    *,
+    metal=True,
 ) -> str:
     reference = isinstance(ir, str)
     if reference:
@@ -282,17 +288,125 @@ def body(
     def finish(src):
         emit("return;" if result == "unit" else f"return {read(src)};")
 
+    uses = Counter(x for step in ops for x in step[1:] if x.startswith("v"))
+    folded = set()
+    tails = {}
+
+    def split_delta(pc, index, bound, step):
+        # Specialize rows = min(8, count - t) only for complete SIMD tiles.
+        end = ends[pc]
+        clamp = ops[pc + 3 : pc + 10]
+        if end - pc < 14 or any(len(op) < 2 for op in clamp[:3]):
+            return False
+        rows, diff, small = (op[1] for op in clamp[:3])
+        if clamp != [
+            ["set", rows, step],
+            ["sub32", diff, bound, index, "u32"],
+            ["lt", small, "v" + diff, step, "u32"],
+            ["if", "v" + small],
+            ["sub32", rows, bound, index, "u32"],
+            ["else"],
+            ["endif"],
+        ]:
+            return False
+        if "v" + rows in values or uses["v" + diff] != 1 or uses["v" + small] != 1:
+            return False
+        if any(index in op or "v" + rows in op for op in ops[end + 1 :]):
+            return False
+        for op in ops[pc + 10 : end - 4]:
+            if len(op) > 1 and op[1] in (rows, index[1:], bound[1:]):
+                return False
+        step = read(step)
+        i, count = read(index), read(bound)
+        emit(f"for (; {i} + {step} <= {count}; {i} += {step}) {{")
+        emit(f"    constexpr uint v{rows} = {step};")
+        tails[end] = (len(lines), i, count, rows)
+        folded.update(range(pc + 3, pc + 10))
+        values["v" + rows] = "v" + rows
+        return True
+
+    def loop_header(pc):
+        end = ends[pc]
+        comparison = ops[pc + 1]
+        if (
+            reference
+            or not metal
+            or end - pc < 6
+            or len(stack) < 2
+            or stack[-2] != pc - 1
+            or ops[pc - 1] != ["block"]
+            or ends[stack[-2]] != end + 1
+            or ops[end - 3 : end] != [["else"], ["exit", "1"], ["endif"]]
+            or len(comparison) != 5
+            or comparison[0] not in ("lt", "gt")
+            or comparison[-1] != "u32"
+        ):
+            return "while (true)"
+        op, condition, index, bound, _ = comparison
+        guard = "v" + condition
+        if ops[pc + 2] != ["if", guard] or guard in values or uses[guard] != 1:
+            return "while (true)"
+        folded.update((pc + 1, pc + 2, end - 3, end - 2, end - 1))
+        test = f"{read(index)} {BINARY[op]} {read(bound)}"
+        advance = ops[end - 4]
+        if len(advance) != 5 or advance[0] not in ("add32", "div32"):
+            return f"while ({test})"
+        update, dst, src, step, kind = advance
+        if (
+            kind != "u32"
+            or src != index
+            or index != "v" + dst
+            or not step.startswith("u32_")
+        ):
+            return f"while ({test})"
+        folded.add(end - 4)
+        # Metal keeps lane-local arrays in registers when the trip count is visible.
+        if (
+            op == "lt"
+            and pc >= 2
+            and ops[pc - 2] == ["set", dst, "u32_0"]
+            and update == "add32"
+        ):
+            if (
+                ir.name == "prompt_delta"
+                and read(bound) == "count"
+                and step == "u32_8"
+                and split_delta(pc, index, bound, step)
+            ):
+                return None
+            small = bound.startswith("u32_") and int(bound[4:]) <= 16 * int(step[4:])
+            if small or read(bound) in (
+                "uint(TILE)",
+                "uint(columns)",
+                "uint(M)",
+                "uint(RPS)",
+            ):
+                emit("#pragma clang loop unroll(full)")
+            elif ir.name == "sparse_tiles" and bound == "u32_256" and step == "u32_8":
+                emit("#pragma clang loop unroll_count(8)")
+        return f"for (; {test}; {read(index)} {BINARY[update]}= {read(step)})"
+
     for pc, (op, *args) in enumerate(ops):
+        if pc in folded:
+            continue
         if op in ("block", "loop"):
             stack.append(pc)
             if op == "loop":
-                emit("while (true) {")
+                if (header := loop_header(pc)) is not None:
+                    emit(header + " {")
                 indent += 1
                 closing.add(ends[pc])
         elif op in ("end", "repeat"):
             stack.pop()
             if pc in closing:
                 indent -= 1
+                if pc in tails:
+                    start, i, count, rows = tails[pc]
+                    chunk = lines[start:]
+                    emit("}")
+                    emit(f"if ({i} < {count}) {{")
+                    emit(f"    auto v{rows} = {count} - {i};")
+                    lines.extend(chunk)
                 emit("}")
         elif op == "if":
             emit(f"if ({read(args[0])}) {{")

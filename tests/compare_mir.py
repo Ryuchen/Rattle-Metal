@@ -33,7 +33,7 @@ def compare(folder, linux, compiler=False):
             return int(f.read(128).split(b"count = ")[1].split(b";")[0])
 
     first = boundary("std_lemmas") if compiler else 0
-    limit = boundary("memo" if compiler else "std_lemmas")
+    limit = boundary("types" if compiler else "std_lemmas")
     ends = [int(x) for x in re.findall(r"\d+", (linux / "Ends").read_text())]
     cuts = [0, *ends]
     starts = cuts[cuts.index(first) : cuts.index(limit)]
@@ -51,7 +51,19 @@ def compare(folder, linux, compiler=False):
             crates.append(crate)
         expected = end
     required = (
-        ["Std_lemmas", "Goal_lemmas", "Limits", "Base", "Encoding", "Stack", "Mir"]
+        [
+            "Std_lemmas",
+            "Goal_lemmas",
+            "Limits",
+            "Base",
+            "Encoding",
+            "Stack",
+            "Mir",
+            "Memo",
+            "Walk",
+            "Pool",
+            "Parallel",
+        ]
         if compiler
         else [
             "Core",

@@ -202,7 +202,7 @@ If you have multiple translation caches, pass `BODIES=.build/bodies/<digest>` to
 
 ### Translate the first compiler packages on Darwin
 
-After the standard library translation, copy `Crate_memo` and the numbered `Mir` files through the end of `mir` into the same Linux reference directory. The comparison reads the package boundaries from `Crate_std_lemmas` and `Crate_memo`. The translation and object build use the local sources and Darwin caches.
+After the standard library translation, copy `Crate_types`, the matching `Ends` file, and the numbered `Mir` files through the end of `parallel` into the same Linux reference directory. The comparison reads the package boundaries from `Crate_std_lemmas` and `Crate_types`. The translation and object build use the local sources and Darwin caches.
 
 ```sh
 make bootstrap-compiler
@@ -210,9 +210,9 @@ make compare-compiler LINUX_STAGE1=/path/to/bootstrap.work
 make compiler-objects
 ```
 
-The frontend translated `std_lemmas`, `goal_lemmas`, `limits`, `base`, `encoding`, `stack`, and `mir` in 19 batches. All 2,044 items matched Linux across 2,476 MIR definitions with no skips. Of the 1,303 function definitions, the Darwin backend emitted 417 ARM64 entry points, deferred 150 generic templates, and could not compile 736 functions. The [native test](tests/compiler.c) links the Mach-O object and calls ten functions covering configuration, item IDs, decoding error construction and borrowed field access, a MIR reader, and a borrowed list element.
+The frontend translated `std_lemmas`, `goal_lemmas`, `limits`, `base`, `encoding`, `stack`, `mir`, `memo`, `walk`, `pool`, and `parallel` in 24 batches. All 2,455 items matched Linux across 2,852 MIR definitions with no skips. Of the 1,562 function definitions, the Darwin backend emitted 428 ARM64 entry points, deferred 323 generic templates, and could not compile 811 functions. The [native test](tests/compiler.c) links the Mach-O object and calls twelve functions covering configuration, item IDs, decoding error construction and borrowed field access, a MIR reader, a borrowed list element, and both bounds of a parallel work range (`Cut`).
 
-Use `COMPILER_BODIES=.build/compiler-bodies/<digest>` to select a specific translation for comparison or compilation. The object and JSON report are in `.build/compiler/`. The source and skip lists include the seven standard library packages used to resolve dependencies. Function counts cover only the seven compiler packages. Building a self-hosted Darwin compiler still requires the remaining packages and broader MIR support.
+Use `COMPILER_BODIES=.build/compiler-bodies/<digest>` to select a specific translation for comparison or compilation. The object and JSON report are in `.build/compiler/`. The source and skip lists include the seven standard library packages used to resolve dependencies. Function counts cover only the eleven compiler packages. Building a self-hosted Darwin compiler still requires the remaining packages and broader MIR support.
 
 
 ### Use MIR from the upstream compiler
@@ -271,7 +271,9 @@ make model MODEL=/path/to/qwen4
 
 ### Generate the Qwen4 layer plans
 
-The ten [layer programs](layers) describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. [The stack](layers/stack.rt) runs all 40 Qwen4 layers, including five DFlash taps. [The restore plan](layers/restore.rt) rolls the PLE window and 30 GDN states back to the accepted prefix.
+The twelve [layer programs](layers) describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. [The stack](layers/stack.rt) runs all 40 Qwen4 layers, including five DFlash taps. [The restore plan](layers/restore.rt) rolls the PLE window and 30 GDN states back to the accepted prefix.
+
+The [GEMM plan](layers/gemm_layout.rt) selects tile dimensions, grid size, and thread count for quantized prefill, FP16, and grouped experts. The [HC plan](layers/mix_layout.rt) schedules two down-projection rows per SIMD group for single-token decoding and four for verification. Each up-projection group shares activations across 128 outputs.
 
 The packed MIR workflow also generates nine Metal kernels. Five implement [GDN activation](kernels/gdn_activation.rt), [recurrent updates and checkpoints](kernels/gdn_update.rt), [normalization and gating](kernels/gdn_gate.rt), [rotary embeddings](kernels/rotate_heads.rt), and [attention output gating](kernels/gate_heads.rt).
 
@@ -279,14 +281,16 @@ The other four kernels use Metal SIMD-group matrices. The [tile bindings](compil
 
 | Program | Inference path |
 | --- | --- |
-| [quant_tile.rt](kernels/tiles/quant_tile.rt) | A 32×32 product for prefill and grouped experts. It shares the vectorized unpacker across 2, 3, 4, 5, 6, and 8-bit affine weights. The same tile supports dense FP16. |
+| [quant_tile.rt](kernels/tiles/quant_tile.rt) | Quantized prefill uses 256 threads per 64×64 tile. Each group unpacks the weights once for 64 input rows. Grouped experts and dense FP16 use 128 threads per 32×32 tile. The unpacker supports 2, 3, 4, 5, 6, and 8-bit affine weights. |
 | [prompt_matrix.rt](kernels/tiles/prompt_matrix.rt) | Short, wide projections with cross-byte extraction, FP32 dequantization, and four accumulation stripes. |
 | [prompt_delta.rt](kernels/tiles/prompt_delta.rt) | An eight-row triangular solve for GDN, including the partial final block and FP32 state handoff. |
 | [sparse_tiles.rt](kernels/tiles/sparse_tiles.rt) | Indexed attention over 512 selected blocks and the causal tail. The online softmax uses an explicit fused multiply-add for its denominator. |
 
-Gabbro supplies the packed or plain KV readers, projection dispatch rules, split reduction, and buffer bindings. The [standalone fixture](tests/tiles.metal) selects 3-bit weights and plain KV. The [GPU checks](tests/check.mm) run both source and offline libraries. Gabbro's model suite checks more weight formats, grouped expert routing, strided V, and packed KV.
+The [Metal generator](compiler/group.py) turns single-use MIR loop guards into loop conditions and exposes constant steps to the Metal compiler. It requests full unrolling for small fixed tile loops. For GDN, it emits the same MIR body twice, once with eight valid rows and once for the partial tile. The GPU tests cover 7, 8, 9, and 23 rows and compare both the output and final state. Quantized projections require each split to contain whole weight groups of 32, 64, or 128 elements. Dense FP16 projections still mask the last tile.
 
-The [decode programs](kernels/decode) generate 16 Metal function bodies. Two handle affine and fused GDN projections, including draft row selection. Four implement partitioned grouped-query attention, from the per-key update to the final reduction. Ten implement MoE routing, expert projection scheduling, SwiGLU, and combination. The fused verification path pairs repeated experts across two to four tokens. The [fragment generator](compiler/fragments.py) binds each external operation to its Metal expression. Gabbro supplies the kernel signatures, packed weight readers, vector dot products, and device bindings. Test these bodies through Gabbro with real weights.
+Gabbro supplies the packed or plain KV readers, projection path selection, split reduction, and buffer bindings. The [standalone fixture](tests/tiles.metal) selects 3-bit weights and plain KV. The [GPU checks](tests/check.mm) run both source and offline libraries. Gabbro's model suite checks more weight formats, grouped expert routing, strided V, and packed KV.
+
+The [decode programs](kernels/decode) generate 17 Metal function bodies. [HC mixing](kernels/decode/hc_mix.rt) handles activation, up-projection, gating, injection, and reduction. Gabbro retains normalization and down-projection. Two handle affine and fused GDN projections, including draft row selection. Four implement partitioned grouped-query attention, from the per-key update to the final reduction. Ten implement MoE routing, expert projection scheduling, SwiGLU, and combination. The fused verification path pairs repeated experts across two to four tokens. The [fragment generator](compiler/fragments.py) binds each external operation to its Metal expression. Gabbro supplies the kernel signatures, packed weight readers, vector dot products, and device bindings. Test these bodies through Gabbro with real weights.
 
 Start with a trusted Linux Stage 5 build at the pinned revision. Run the following command from this repository on Linux, passing the upstream directory that contains `build/rattle`.
 
@@ -306,8 +310,8 @@ The first target compares the exported sources with the checkout and produces th
 
 | Output | How it is used |
 | --- | --- |
-| `*.inc` | Gabbro includes these plans inside its weight loader and session methods. An external operation consumes or produces a tensor, a group of tensors, a scalar, or a cache update. The generator binds each opaque `u32` handle to a C++ local of the corresponding type. |
-| `*.o` | The Darwin backend emits a Mach-O object for each plan. [The dispatch test](tests/layers.cpp) links the layout, stack, layer, GDN, attention, and restore objects with C callbacks. It checks layer order, DFlash taps, submissions, cache writes, path selection, graph replay, and checkpoint indices. |
+| `*.inc` | Gabbro includes these plans in its weight loader, session methods, and Metal dispatch code. An external operation consumes or produces a tensor, a group of tensors, a scalar, or a cache update. The generator binds each opaque `u32` handle to a C++ local of the corresponding type. |
+| `*.o` | The Darwin backend emits a Mach-O object for each plan. [The dispatch test](tests/layers.cpp) links the layout, stack, layer, GDN, attention, restore, GEMM scheduling, and HC scheduling objects with C callbacks. It checks layer order, DFlash taps, submissions, cache writes, path selection, graph replay, and checkpoint indices. |
 | `decode.h` | Gabbro embeds the generated function bodies in its runtime Metal kernels. |
 | Nine kernel headers | The Metal backend emits kernels from packed MIR. The GPU suite runs the source and the offline library, including the packed-MIR history kernel, against CPU cases. |
 

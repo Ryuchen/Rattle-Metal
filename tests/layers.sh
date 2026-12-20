@@ -19,7 +19,7 @@ for src in layers/*.rt kernels/tiles/*.rt kernels/gate_heads.rt kernels/gdn_acti
 done
 python3 -B compiler/fragments.py "$mir" > "$out/decode.h"
 xcrun clang++ -std=c++20 -arch arm64 -Wall -Wextra -Werror tests/layers.cpp "$out/layer.o" "$out/gdn.o" "$out/attention.o" \
-    "$out/layout.o" "$out/stack.o" "$out/restore.o" -o "$out/dispatch"
+    "$out/layout.o" "$out/stack.o" "$out/restore.o" "$out/mix_layout.o" "$out/gemm_layout.o" -o "$out/dispatch"
 "$out/dispatch"
 cat "$out/gdn_gate.metal" "$out/gdn_update.metal" "$out/rotate_heads.metal" \
     "$out/gate_heads.metal" "$out/gdn_activation.metal" "$out/accepted_history.metal" \

@@ -188,7 +188,7 @@ def main():
     mode.add_argument(
         "--compiler",
         action="store_true",
-        help="translate the first compiler crates through mir",
+        help="translate the first compiler crates through parallel",
     )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
@@ -285,7 +285,7 @@ def main():
             every = f"(then_named {every} {module})"
             items = f"(items_of {every} {module})"
             scopes.append((tuple(crates), items))
-            if name == ("mir" if args.compiler else "std"):
+            if name == ("parallel" if args.compiler else "std"):
                 break
         if args.compiler:
             first = crates.index("Std") + 1
@@ -297,6 +297,10 @@ def main():
                 "Encoding",
                 "Stack",
                 "Mir",
+                "Memo",
+                "Walk",
+                "Pool",
+                "Parallel",
             ]:
                 raise ValueError(f"unexpected compiler crates: {crates[first:]}")
             header = (src / "Std_lemmas.antt").read_text()

@@ -9,6 +9,7 @@ typedef struct { uint64_t bits; } ItemId;
 typedef struct { uint8_t kind; uintptr_t offset; } DecodeError;
 typedef struct { const uint8_t* data; uintptr_t length; } Bytes;
 typedef struct { Bytes bytes; } Reader;
+typedef struct { uintptr_t start, end; } Cut;
 extern CompilationConfig rattle_item_31937(uint32_t);
 extern uint32_t rattle_item_31938(CompilationConfig);
 extern bool rattle_item_31940(CompilationConfig, CompilationConfig);
@@ -19,6 +20,8 @@ extern uint8_t rattle_item_32517(const DecodeError*);
 extern uintptr_t rattle_item_32518(const DecodeError*);
 extern Reader rattle_item_32932(Bytes);
 extern int64_t rattle_item_33016(const int64_t*);
+extern uintptr_t rattle_item_34027(Cut);
+extern uintptr_t rattle_item_34028(Cut);
 
 int main(void) {
     CompilationConfig a = rattle_item_31937(128), b = rattle_item_31937(256);
@@ -36,5 +39,8 @@ int main(void) {
     assert(reader.bytes.data == data && reader.bytes.length == sizeof(data));
     int64_t element = INT64_MIN + 5;
     assert(rattle_item_33016(&element) == element);
-    puts("PASS native CompilationConfig, ItemId, DecodeError, MIR Reader and element copy");
+    Cut cut = {17, UINT64_C(0x10000000f)};
+    assert(rattle_item_34027(cut) == 17);
+    assert(rattle_item_34028(cut) == UINT64_C(0x10000000f));
+    puts("PASS native CompilationConfig, ItemId, DecodeError, MIR Reader, element copy and parallel Cut");
 }

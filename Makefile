@@ -51,6 +51,7 @@ mask: .build/mask
 	.build/mask .build/mask.metal
 
 group: .build/group .build/top_mask.metal .build/reduce.metal
+	PYTHONPATH=compiler python3 -B tests/test_group.py
 	.build/group .build/top_mask.metal .build/reduce.metal
 
 .build/group: tests/group.mm tests/gpu.h

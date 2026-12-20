@@ -1,0 +1,12 @@
+unsafe extern "Rattle" {
+    safe fn gemm_schedule(tile: u32, columns: u32, rows: u32, threads: u32) -> u32;
+}
+
+pub fn gemm_layout(m: u32, n: u32, bits: u32, experts: u32) -> u32 {
+    let mut tile = 64;
+    if bits == 16 { tile = 32; }
+    if experts == 1 { tile = 32; }
+    let mut rows = (m + tile - 1) / tile;
+    if experts == 1 { rows = m; }
+    gemm_schedule(tile, (n + tile - 1) / tile, rows, 4 * tile)
+}

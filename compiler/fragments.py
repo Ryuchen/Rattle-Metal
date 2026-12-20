@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted from Gabbro's affine, attention and expert Metal kernels.
+# Adapted from Gabbro's HC, affine, attention and expert Metal kernels.
 import argparse
 import hashlib
 from pathlib import Path
@@ -15,6 +15,41 @@ OPERATIONS = CALLS | {
 }
 
 FRAGMENTS = {
+    "hc_mix": (
+        {
+            "t": "thread_index_in_threadgroup",
+            "block": "threadgroup_position_in_grid.y",
+            "row": "threadgroup_position_in_grid.z",
+            "outputs": "uint(NO)",
+            "channels": "uint(CH)",
+            "chunks": "uint(NC)",
+            "inject": "uint(INJ)",
+            "threads": "uint(TGS)",
+        },
+        "threadgroup T acts[R]; threadgroup float q[NO * (NC + 1)]; float xv[CH];",
+        {
+            "normalized": ("f32 u32", "float(xn[{0}])"),
+            "partial": ("f32 u32", "parts[{0}]"),
+            "exp_neg": ("f32 f32", "metal::exp(-{0})"),
+            "activate": ("unit u32 f32", "acts[{0}]=T({1})"),
+            "load_channels": (
+                "unit u32",
+                "float sum=hc_load_vector_tg<T,CH,BITS_U>(acts+{0},xv)",
+            ),
+            "project_channels": (
+                "f32 u32 u32 u32",
+                (
+                    "hc_qdot<CH,BITS_U>((device const uchar*)up_w+{0}*ROW_BYTES+{2}*BP/PF,xv,"
+                    "float(up_s[{0}*GROUPS_R+{1}]),float(up_b[{0}*GROUPS_R+{1}]),sum)"
+                ),
+            ),
+            "put_dot": ("unit u32 f32", "q[{0}]={1}"),
+            "read_dot": ("f32 u32", "q[{0}]"),
+            "shuffle_down": ("f32 f32 u32", "simd_shuffle_down({0},ushort({1}))"),
+            "write_mixed": ("unit u32 f32", "mixed[{0}]=T({1})"),
+            "write_injection": ("unit u32 f32", "inj[{0}]=T({1})"),
+        },
+    ),
     "gqa_visit": (
         {"t": "t", "lane": "lane", "ks": "d.ks", "vs": "d.vs"},
         "",

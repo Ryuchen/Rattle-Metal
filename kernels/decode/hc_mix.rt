@@ -1,0 +1,64 @@
+unsafe extern "Rattle" {
+    safe fn normalized(index: u32) -> f32;
+    safe fn partial(index: u32) -> f32;
+    safe fn exp_neg(x: f32) -> f32;
+    safe fn activate(i: u32, x: f32);
+    safe fn sync_group();
+    safe fn load_channels(offset: u32);
+    safe fn project_channels(row: u32, group: u32, offset: u32) -> f32;
+    safe fn put_dot(index: u32, x: f32);
+    safe fn read_dot(index: u32) -> f32;
+    safe fn shuffle_down(x: f32, distance: u32) -> f32;
+    safe fn write_mixed(index: u32, x: f32);
+    safe fn write_injection(index: u32, x: f32);
+}
+
+pub fn hc_mix(t: u32, block: u32, row: u32, outputs: u32, channels: u32,
+              chunks: u32, inject: u32, threads: u32) {
+    let first = block * (outputs / 4);
+    let stream = t % 4;
+    let h = first + t / 4;
+    let mut input = 0.0f32;
+    if t < outputs { input = normalized(row * 8192 + stream * 2048 + h); }
+    let base = row * 4 * 260;
+    if t < 256 {
+        let i = base + t;
+        let x = (partial(i) + partial(i + 260) + partial(i + 520) + partial(i + 780)) / 4.0f32;
+        activate(t, x / (1.0f32 + exp_neg(x)));
+    }
+    if inject == 1 {
+        if block == 0 {
+            if t < 4 {
+                let i = base + 256 + t;
+                let x = (partial(i) + partial(i + 260) + partial(i + 520) + partial(i + 780)) / 4.0f32;
+                write_injection(row * 4 + t, 2.0f32 / (1.0f32 + exp_neg(x)));
+            }
+        }
+    }
+    sync_group();
+    let c = t % chunks;
+    let offset = c * channels;
+    load_channels(offset);
+    let mut j = t / chunks;
+    while j < outputs {
+        let width = outputs / 4;
+        let index = j / width * 2048 + first + j % width;
+        let dot = project_channels(index, offset / 64, offset);
+        put_dot(j * (chunks + 1) + c, dot);
+        j = j + threads / chunks;
+    }
+    sync_group();
+    if t < outputs {
+        let start = (stream * (outputs / 4) + t / 4) * (chunks + 1);
+        let mut acc = 0.0f32;
+        let mut k = 0;
+        while k < chunks {
+            acc = acc + read_dot(start + k);
+            k = k + 1;
+        }
+        let mut v = (1.0f32 / (1.0f32 + exp_neg(acc))) * input;
+        v = v + shuffle_down(v, 1);
+        v = v + shuffle_down(v, 2);
+        if stream == 0 { write_mixed(row * 2048 + h, v / 4.0f32); }
+    }
+}

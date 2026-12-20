@@ -27,6 +27,11 @@ from Gabbro (Apache-2.0), including routing and expert projections adapted
 from oMLX and the local D30 kernels.
 Source: https://github.com/Ryuchen/Gabbro/tree/7ab947be835cd2ad4125cbb3b0996939b94186c3/src/gabbro/cpp
 
+kernels/decode/hc_mix.rt and the HC and GEMM schedules adapt hc_decode.h,
+metal_head.h and prompt_gemm.h from Gabbro (Apache-2.0). The HC computation
+originates in oMLX hc_fused.py and hc_projection.py.
+Source: https://github.com/Ryuchen/Gabbro/tree/d668db0d9e8a843a4bd0d4d4b85503aaa6057d37/src/gabbro/cpp
+
 oMLX
 Copyright 2025 oMLX contributors
 

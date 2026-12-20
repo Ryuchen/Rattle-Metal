@@ -172,6 +172,31 @@ inline simdgroup_half8x8 half_tile(threadgroup const half* p, uint stride) {
     tile.thread_elements()[1]=p[stride];
     return tile;
 }
+static_assert(GEMM_TILE==32 || GEMM_TILE==64);
+constant constexpr uint panels=GEMM_TILE/32;
+struct WeightTiles {simdgroup_half8x8 v[panels];};
+struct Products {Tile v[panels];};
+inline Products zero_products() {
+    Products out;
+    for (uint i=0; i<panels; ++i)
+        out.v[i]=make_filled_simdgroup_matrix<float,8,8>(0.f);
+    return out;
+}
+inline WeightTiles load_weights(threadgroup const half* p) {
+    WeightTiles out;
+    for (uint i=0; i<panels; ++i) out.v[i]=half_tile(p+i*32*40,40);
+    return out;
+}
+inline Products tile_mma(simdgroup_half8x8 a, WeightTiles b, Products acc) {
+    for (uint i=0; i<panels; ++i) acc.v[i]=tile_mma(a,b.v[i],acc.v[i]);
+    return acc;
+}
+inline void store_product(device Result* output, uint index, uint cols, Products acc, uint lane) {
+    output[index]=Result(acc.v[0].thread_elements()[lane]);
+    #if GEMM_TILE==64
+    if (index%cols+32<cols) output[index+32]=Result(acc.v[1].thread_elements()[lane]);
+    #endif
+}
 kernel void prompt_gemm(device const half* x,device const uchar* packed,
 #if BITS!=16
     device const half* scales,device const half* biases,
@@ -183,8 +208,8 @@ kernel void prompt_gemm(device const half* x,device const uchar* packed,
     device Result* output,uint3 tile [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],uint warp [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]){
-    threadgroup half lhs[32*40],rhs[32*40];
-    uint first=tile.y*32,limit=d.m;
+    threadgroup half lhs[GEMM_TILE*40],rhs[GEMM_TILE*40];
+    uint first=tile.y*GEMM_TILE,limit=d.m;
 #ifdef EXPERTS
     if(tile.y>=uint(count[0])) return;
     first=blocks[3*tile.y];
@@ -211,16 +236,21 @@ kernel void prompt_gemm(device const half* x,device const uchar* packed,
 
 GEMM_OPS = {
     **MATH,
+    "zero_tile": ("u32", "zero_products()"),
     "min_index": ("u32 u32 u32", "min({0}, {1})"),
     "input_row": ("u32 u32", "INPUT_ROW({0})"),
     "read_eight": ("u32 u32 bool", "READ8({0}, {1})"),
     "stage_weights": ("unit u32 u32", "stage_pair(rhs+{0}, {1})"),
-    "stage_input": ("unit u32 u32 bool", "stage_input(lhs+{0}, x+{1}, {2})"),
+    # Quantized splits span whole 32/64/128-element groups. Only FP16 can end mid-tile.
+    "stage_input": (
+        "unit u32 u32 bool",
+        "stage_input(lhs+{0}, x+{1}, BITS!=16 || {2})",
+    ),
     "left": ("u32 u32", "half_tile(lhs+{0}, 1)"),
-    "right": ("u32 u32", "half_tile(rhs+{0}, 40)"),
+    "right": ("u32 u32", "load_weights(rhs+{0})"),
     "store_element": (
         "unit u32 u32 u32",
-        "output[{0}] = Result({1}.thread_elements()[{2}])",
+        "store_product(output, {0}, d.n, {1}, {2})",
     ),
 }
 
@@ -324,7 +354,7 @@ TILES = {
         {
             "first": "first",
             "limit": "limit",
-            "block": "tile.x",
+            "block": "(tile.x * panels)",
             "part": "tile.z",
             "rows": "d.m",
             "cols": "d.n",

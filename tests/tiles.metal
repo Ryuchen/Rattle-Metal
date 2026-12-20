@@ -1,3 +1,4 @@
+#define GEMM_TILE 64
 #define BITS 3
 #define GROUP 64
 #define SPLIT 0

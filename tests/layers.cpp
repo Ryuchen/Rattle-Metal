@@ -7,6 +7,19 @@ static unsigned convolution, checkpoint, next_state, kv_writes;
 static unsigned visits, taps, submissions, conv_rows, delta_rows, ple_rows;
 extern "C" {
 unsigned rattle_layout(unsigned);
+unsigned rattle_mix_layout(unsigned, unsigned);
+unsigned rattle_gemm_layout(unsigned, unsigned, unsigned, unsigned);
+
+unsigned rattle_mix_schedule(unsigned width, unsigned groups, unsigned threads,
+                             unsigned outputs, unsigned up_groups, unsigned up_threads) {
+    assert(threads == 256 && outputs == 128 && up_groups == 64 && up_threads == 320);
+    return width * 1000 + groups;
+}
+unsigned rattle_gemm_schedule(unsigned tile, unsigned columns, unsigned rows, unsigned threads) {
+    assert((tile == 32 && threads == 128) || (tile == 64 && threads == 256));
+    return tile * 10000 + columns * 100 + rows;
+}
+
 unsigned rattle_stack(unsigned, unsigned, unsigned, unsigned, unsigned);
 void rattle_restore(unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_gdn_layout(unsigned input, unsigned qkv, unsigned z, unsigned gates, unsigned ple) {
@@ -121,6 +134,14 @@ void rattle_finish() { ++finished; }
 }
 
 int main() {
+    assert(rattle_mix_layout(1, 0) == 2064);
+    assert(rattle_mix_layout(1, 1) == 2068);
+    assert(rattle_mix_layout(2, 0) == 4032);
+    assert(rattle_mix_layout(4, 1) == 4036);
+    assert(rattle_gemm_layout(65, 129, 3, 0) == 640302);
+    assert(rattle_gemm_layout(65, 129, 16, 0) == 320503);
+    assert(rattle_gemm_layout(7, 128, 3, 1) == 320407);
+    puts("PASS ARM64 HC and GEMM dispatch layouts");
     assert(rattle_stack(0, 40, 128, 0, 1) == 140);
     assert(visits == 40 && submissions == 10 && taps == 5);
     visits = 0;

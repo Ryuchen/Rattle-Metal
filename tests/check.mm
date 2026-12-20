@@ -230,7 +230,7 @@ void check_layer_kernels(GPU& gpu) {
 }
 
 void check_quant_tiles(GPU& gpu) {
-    constexpr unsigned m = 9, n = 40, k = 512;
+    constexpr unsigned m = 73, n = 104, k = 512;
     vector<Half> x(m*k), scale(n*k/64), bias(scale.size()), expected(m*n);
     vector<unsigned char> packed(n*k*3/8);
     for (unsigned i = 0; i < x.size(); ++i) x[i] = int(i % 5) - 2;
@@ -248,15 +248,15 @@ void check_quant_tiles(GPU& gpu) {
     }
     auto y = gpu.output(expected.size()*sizeof(Half));
     auto a = gpu.input(x), b = gpu.input(packed), s = gpu.input(scale), z = gpu.input(bias);
-    gpu.run(@"prompt_gemm", {2, 1, 1}, 128, {a, b, s, z, gpu.input(vector<unsigned>{m,n,k,k,1}), y});
+    gpu.run(@"prompt_gemm", {2, 2, 1}, 256, {a, b, s, z, gpu.input(vector<unsigned>{m,n,k,k,1}), y});
     compare("3-bit tile with partial rows and columns", y, expected);
     auto short_out = gpu.output(y.length);
-    gpu.run(@"prompt_matrix", {n/8, 2, 1}, 128, {a, b, s, z, gpu.scalar(k), gpu.scalar(m), short_out});
+    gpu.run(@"prompt_matrix", {n/8, (m+7)/8, 1}, 128, {a, b, s, z, gpu.scalar(k), gpu.scalar(m), short_out});
     compare("3-bit striped projection", short_out, expected);
 }
 
-void check_prompt_delta(GPU& gpu) {
-    constexpr unsigned count = 9, width = 32*128;
+void check_prompt_delta(GPU& gpu, unsigned count) {
+    constexpr unsigned width = 32*128;
     vector<Half> keys(count*width/2), values(count*width), beta(count*32, 1);
     vector<float> decay(count*32, 1), initial(width*128), expected(initial.size());
     for (unsigned i = 5; i < keys.size(); i += 128) keys[i] = 1;
@@ -266,8 +266,8 @@ void check_prompt_delta(GPU& gpu) {
     auto k = gpu.input(keys);
     gpu.run(@"prompt_delta", {1,4,32}, 32, {k,k,gpu.input(values),gpu.input(decay),
             gpu.input(beta),gpu.input(initial),gpu.scalar(count),out,state}, {}, 4);
-    compare("GDN output across the eight-row boundary", out, values);
-    compare("GDN final state after tail", state, expected);
+    compare("GDN output", out, values);
+    compare("GDN final state", state, expected);
 }
 
 void check_sparse_tiles(GPU& gpu) {
@@ -317,7 +317,7 @@ int main(int argc, char** argv) {
                 if (layers) {
                     check_layer_kernels(generated);
                     check_quant_tiles(generated);
-                    check_prompt_delta(generated);
+                    for (unsigned count : {7u, 8u, 9u, 23u}) check_prompt_delta(generated, count);
                     check_sparse_tiles(generated);
                     puts("PASS 3-bit products, GDN prompt tail and indexed attention");
                 }
