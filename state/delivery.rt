@@ -1,0 +1,11 @@
+unsafe extern "Rattle" {
+    safe fn emit(id: u32) -> u32;
+}
+
+pub fn delivery(id: u32, generated: u32, limit: u32) -> u32 {
+    if id == 248046 { return 0; }
+    if id == 248044 { return 0; }
+    if emit(id) == 0 { return 0; }
+    if generated >= limit { return 1; }
+    2
+}

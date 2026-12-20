@@ -1,0 +1,21 @@
+unsafe extern "Rattle" {
+    safe fn copy_new(dst: u32, src: u32);
+    safe fn copy_old(dst: u32, src: u32);
+    safe fn zero(dst: u32);
+}
+
+pub fn cache_rows(x: u32, y: u32, head: u32, width: u32, start: u32, count: u32,
+    capacity: u32, head_stride: u32, row_stride: u32, first: u32,
+    new_head_stride: u32, new_row_stride: u32) {
+    let row = first + y;
+    let dst = (head * capacity + row) * width + x;
+    if row < start {
+        copy_old(dst, head * head_stride + row * row_stride + x);
+        return;
+    }
+    if row < start + count {
+        copy_new(dst, head * new_head_stride + (row - start) * new_row_stride + x);
+        return;
+    }
+    zero(dst);
+}

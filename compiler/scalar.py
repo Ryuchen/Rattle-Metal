@@ -6,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from darwin import frontend
+
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "compiler/antt-project.json"
 QSA_WIDTH = 512
@@ -14,14 +16,9 @@ QSA_WIDTH = 512
 def lower(source: bytes) -> str:
     project = json.loads(PROJECT.read_text())
     project["name"] = "Input"
-    project["mounts"] = {
-        "Scalar": str(PROJECT.parent),
-        "RattleReference": str(
-            (PROJECT.parent / project["mounts"]["RattleReference"]).resolve()
-        ),
-    }
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
         path = Path(tmp)
+        project["mounts"] = frontend(PROJECT.parent, path)
         (path / "antt-project.json").write_text(json.dumps(project))
         module = path / "src/Lib.antt"
         module.parent.mkdir()

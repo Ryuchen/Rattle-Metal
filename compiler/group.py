@@ -23,9 +23,43 @@ BINARY = {
     "eq": "==",
     "fadd": "+",
     "fmul": "*",
+    "fsub": "-",
+    "fdiv": "/",
 }
 
 CALLS = {
+    "neg_inf": ("f32", "-INFINITY"),
+    "logit": ("f32 u32", "float(logits[group.x * width + {0}])"),
+    "max_float": ("f32 f32", "simd_max({0})"),
+    "min_uint": ("u32 u32", "simd_min({0})"),
+    "max_uint": ("u32 u32", "simd_max({0})"),
+    "publish_id": ("unit u32 u32", "indices[{0}] = {1}"),
+    "shared_id": ("u32 u32", "indices[{0}]"),
+    "save_id": ("unit u32", "ids[group.x] = {0}"),
+    "copy_new": ("unit u32 u32", "dst[{0}] = rows[{1}]"),
+    "copy_old": ("unit u32 u32", "dst[{0}] = old[{1}]"),
+    "zero": ("unit u32", "dst[{0}] = 0"),
+    "absolute": ("f32 f32", "abs({0})"),
+    "round_half": ("f32 f32", "float(half({0}))"),
+    "nearest": ("f32 f32", "rint({0})"),
+    "write_scale": ("unit u32 f32", "out[{0}] = half({1})"),
+    "write_int8": (
+        "unit u32 f32",
+        "reinterpret_cast<device char*>(out)[{0}] = char({1})",
+    ),
+    "fast_exp": ("f32 f32", "metal::fast::exp({0})"),
+    "put_value": ("unit u32 f32", "values[{0}] = {1}"),
+    "value": ("f32 u32", "values[{0}]"),
+    "half_bits": ("u32 f32", "uint(as_type<ushort>(half({0})))"),
+    "from_half": ("f32 u32", "float(as_type<half>(ushort({0})))"),
+    "put_key": ("unit u32 u32", "keys[{0}] = {1}"),
+    "key": ("u32 u32", "keys[{0}]"),
+    "choose": ("unit u32 u32", "selected[{0}] = {1}"),
+    "chosen": ("u32 u32", "selected[{0}]"),
+    "add_half": ("f32 f32 f32", "float(half({0}) + half({1}))"),
+    "div_half": ("f32 f32 f32", "float(half({0}) / half({1}))"),
+    "expert": ("unit u32 u32", "indices[{0}] = {1}"),
+    "weight": ("unit u32 f32", "scores[{0}] = half({1})"),
     "barrier": ("unit", "threadgroup_barrier(mem_flags::mem_threadgroup)"),
     "score": ("f32 u32", "scores[{0} * steps[1]]"),
     "bits": ("u32 f32", "(as_type<uint>({0}) & 0x7fffffffu)"),
@@ -68,25 +102,66 @@ REDUCE = """kernel void reduce(device const half* halves [[buffer(0)]],
     threadgroup float scratch[8];"""
 
 
-def bindings(source: str, kernel: str, params: list[str]) -> set[str]:
-    (header,) = re.findall(r"pub\s+fn\s+" + kernel + r"\s*\(([^()]*)\)\s*\{", source)
+TOKEN = """kernel void top_token(device const half* logits, device uint* ids,
+#ifdef DRAFT_ROWS
+    device const int* selection,
+#endif
+    uint3 group [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]], uint simd [[simdgroup_index_in_threadgroup]]) {
+#ifdef DRAFT_ROWS
+    uint width = selection[1];
+#else
+    constexpr uint width = 248320;
+#endif
+    threadgroup float scratch[32];
+    threadgroup uint indices[32];"""
+
+CACHE = """kernel void cache_rows(device const half* old, device const half* rows, device half* dst,
+    constant uint& start, constant uint& count, constant uint& capacity,
+    constant uint& head_stride, constant uint& row_stride, constant uint& first,
+    constant uint& new_head_stride, constant uint& new_row_stride,
+    uint3 gid [[thread_position_in_grid]], uint3 grid [[threads_per_grid]]) {
+    uint x = gid.x, y = gid.y, head = gid.z, width = grid.x;"""
+
+HISTORY = """kernel void accepted_history(device const half4* old, device const half4* rows,
+    device const uint& keep, device half4* dst, uint i [[thread_position_in_grid]]) {"""
+
+PACK = """kernel void kv_pack(device const half* halves, device half* out,
+    uint row [[threadgroup_position_in_grid]], uint i [[thread_index_in_threadgroup]]) {"""
+
+ROUTER = """kernel void select_eight(device const half* halves, device uint* indices, device half* scores,
+    uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    uint row = group.y;
+    float values[8];
+    uint keys[8], selected[8];"""
+
+
+def bindings(
+    source: str, kernel: str, params: list[str], calls=CALLS, result="unit"
+) -> set[str]:
+    suffix = r"\s*->\s*u32" if result == "u32" else ""
+    (header,) = re.findall(
+        r"pub\s+fn\s+" + kernel + r"\s*\(([^()]*)\)" + suffix + r"\s*\{", source
+    )
     if "".join(header.split()) != ",".join(f"{name}:u32" for name in params):
-        raise ValueError("unexpected threadgroup parameters")
+        raise ValueError("unexpected entry parameters")
     declared = set()
-    for name, args, result in re.findall(
+    for name, args, returns in re.findall(
         r"safe\s+fn\s+(\w+)\s*\(([^()]*)\)\s*(?:->\s*(\w+))?\s*;", source
     ):
         types = [arg.split(":")[1].strip() for arg in args.split(",") if arg.strip()]
-        if name not in CALLS or [result or "unit", *types] != CALLS[name][0].split():
-            raise ValueError(f"unsupported GPU signature for {name}")
+        if name not in calls or [returns or "unit", *types] != calls[name][0].split():
+            raise ValueError(f"unsupported external signature for {name}")
         declared.add(name)
     return declared
 
 
-def body(ir: str, params: list[str], declared: set[str]) -> str:
+def body(
+    ir: str, params: list[str], declared: set[str], calls=CALLS, result="unit"
+) -> str:
     signature, *steps = ir.split(";")
-    if signature.split() != ["scalar-v4", "unit", *(["u32"] * len(params))]:
-        raise ValueError(f"unexpected GPU signature: {signature}")
+    if signature.split() != ["scalar-v4", result, *(["u32"] * len(params))]:
+        raise ValueError(f"unexpected entry signature: {signature}")
     ops = [s.split() for s in steps]
     stores = Counter(s[1] for s in ops if s[0] == "store")
     values = {f"v{i}": name for i, name in enumerate(params)}
@@ -112,6 +187,9 @@ def body(ir: str, params: list[str], declared: set[str]) -> str:
         if x.startswith("f32_"):
             return f"as_type<float>({x[4:]}u)"
         return values[x]
+
+    def finish(src):
+        emit("return;" if result == "unit" else f"return {read(src)};")
 
     for pc, (op, *args) in enumerate(ops):
         if op in ("block", "loop"):
@@ -142,12 +220,12 @@ def body(ir: str, params: list[str], declared: set[str]) -> str:
         elif op == "exit":
             depth = int(args[0])
             if depth + 1 == len(stack):
-                emit("return;")
+                finish(ops[-1][1])
             elif depth == 1 and ops[pc + 1] == ["end"]:
                 if ops[pc + 2] != ["unreachable"] and ops[pc + 2][-1] != "unit_0":
                     raise ValueError("non-unit alternate branch")
             elif depth != 2 or ops[pc + 2] != ["repeat"]:
-                raise ValueError("unsupported GPU jump")
+                raise ValueError("unsupported jump")
         elif op == "set":
             dst, src = args
             values["v" + dst] = "" if src == "unit_0" else read(src)
@@ -156,7 +234,7 @@ def body(ir: str, params: list[str], declared: set[str]) -> str:
             if kind == "unit":
                 continue
             if kind not in ("u32", "f32", "bool"):
-                raise ValueError(f"unsupported GPU storage {kind}")
+                raise ValueError(f"unsupported storage {kind}")
             expr = read(src)
             if stores[slot] > 1 or ops[pc + 1] == ["exit", "1"]:
                 decl = "" if slot in slots else "auto "
@@ -176,8 +254,8 @@ def body(ir: str, params: list[str], declared: set[str]) -> str:
             dst, symbol, *operands = args
             name = "".join(chr(int(i)) for i in symbol[1:].split("_"))
             if name not in declared:
-                raise ValueError(f"unknown GPU operation {name}")
-            signature, template = CALLS[name]
+                raise ValueError(f"unknown external function {name}")
+            signature, template = calls[name]
             expr = template.format(*map(read, operands))
             if signature.startswith("unit"):
                 emit(expr + ";")
@@ -185,8 +263,10 @@ def body(ir: str, params: list[str], declared: set[str]) -> str:
             else:
                 emit(f"auto v{dst} = {expr};")
                 values["v" + dst] = "v" + dst
+        elif op == "return" and result != "unit":
+            finish(args[0])
         elif op not in ("alloc", "free", "unreachable", "return"):
-            raise ValueError(f"unsupported GPU instruction {op}")
+            raise ValueError(f"unsupported instruction {op}")
     return "\n".join(lines)
 
 
@@ -200,6 +280,27 @@ def main():
     entry, params = {
         "top_mask": (TOP, ["lane", "end", "stride"]),
         "reduce": (REDUCE, ["lane", "n"]),
+        "top_token": (TOKEN, ["t", "width", "lane", "simd"]),
+        "cache_rows": (
+            CACHE,
+            [
+                "x",
+                "y",
+                "head",
+                "width",
+                "start",
+                "count",
+                "capacity",
+                "head_stride",
+                "row_stride",
+                "first",
+                "new_head_stride",
+                "new_row_stride",
+            ],
+        ),
+        "kv_pack": (PACK, ["row", "i"]),
+        "accepted_history": (HISTORY, ["i", "keep"]),
+        "select_eight": (ROUTER, ["row", "lane"]),
     }[kernel]
     declared = bindings(src.decode(), kernel, params)
     code = (

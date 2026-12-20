@@ -1,0 +1,43 @@
+unsafe extern "Rattle" {
+    safe fn neg_inf() -> f32;
+    safe fn logit(i: u32) -> f32;
+    safe fn max_float(x: f32) -> f32;
+    safe fn min_uint(x: u32) -> u32;
+    safe fn publish_float(i: u32, x: f32);
+    safe fn publish_id(i: u32, x: u32);
+    safe fn shared_float(i: u32) -> f32;
+    safe fn shared_id(i: u32) -> u32;
+    safe fn barrier();
+    safe fn save_id(i: u32);
+}
+
+pub fn top_token(t: u32, width: u32, lane: u32, simd: u32) {
+    let mut best = neg_inf();
+    let mut id = 0u32;
+    let mut i = t;
+    while i < width {
+        let value = logit(i);
+        if value > best {
+            best = value;
+            id = i;
+        }
+        i += 1024;
+    }
+    let high = max_float(best);
+    let mut candidate = 4294967295u32;
+    if best == high { candidate = id; }
+    let first = min_uint(candidate);
+    if lane == 0 {
+        publish_float(simd, high);
+        publish_id(simd, first);
+    }
+    barrier();
+    if simd == 0 {
+        let value = shared_float(lane);
+        let final_high = max_float(value);
+        let mut winner = 4294967295u32;
+        if value == final_high { winner = shared_id(lane); }
+        let result = min_uint(winner);
+        if lane == 0 { save_id(result); }
+    }
+}

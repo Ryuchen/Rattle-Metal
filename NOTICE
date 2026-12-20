@@ -23,3 +23,12 @@ The minimal core in compiler/src/Lib.antt uses Copy from marker.rt and adapts Mu
 from slice.rt with a raw pointer. Both come from anthropics/rattle under
 rattle/library/core/src (Apache-2.0).
 Copyright 2026 Anthropic PBC
+
+kernels/{top_token,cache_rows,kv_pack,accepted_history,select_eight}.rt
+and compiler/group.py adapt the Gabbro operators listed above, including
+the oMLX routing algorithm. state/*.rt adapts the session and prefix
+decisions from Gabbro model.h, decode.h and prefix.h (Apache-2.0).
+
+compiler/inputs.sh and compiler/stage0.py adapt the Rattle bootstrap steps
+and reference stage0 driver for Darwin (Apache-2.0).
+Copyright 2026 Anthropic PBC

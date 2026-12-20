@@ -2,13 +2,13 @@ from Prim.Native.String use ◌++◌
 from RattleIeee.Float use Format
 use RattleLanguage.Syntax as Mir
 from RattleReference.Names.Items use Items, item
-from RattleReference.Encoding.BuiltIn use of_code, of_type
+from RattleReference.Encoding.BuiltIn use of_code
 from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
-    List, String, Text, [], accepted, digits_of, get_or, refused, text, zero, ℕ, ◌-◌, ◌>>=◌, ◌∷◌
+    List, String, Text, [], accepted, digits_of, get_or, length, refused, take, text, zero, ℕ, ◌-◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate
-from RattleReference.Program.Linking use no_crates
+from RattleReference.Program.Linking use Compiled, no_crates
 
 abbrev decimal : Text → String
 decimal [] = ""
@@ -94,6 +94,12 @@ mod _ (terms : List Mir.Term) where
       ";fadd " ++ num i ++ operand x ++ operand y
   assign i (Mir.binary (Mir.mul Mir.strict) (Mir.float Format.binary32) x y) =
       ";fmul " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary op (Mir.float Format.binary32) x y) =
+      let name : String = elim op [
+        | Mir.sub Mir.strict ↦ "fsub" | Mir.div Mir.strict ↦ "fdiv"
+        | Mir.eq ↦ "eq" | Mir.lt ↦ "lt" | Mir.gt ↦ "gt"
+        | _ ↦ "unsupported-float"
+      ] in ";" ++ name ++ " " ++ num i ++ operand x ++ operand y
   assign i (Mir.binary op (Mir.int Mir.u32) x y) =
       let name : String = elim op [
         | Mir.le ↦ "le" | Mir.gt ↦ "gt" | Mir.bit_and ↦ "and" | Mir.bit_or ↦ "or"
@@ -130,6 +136,29 @@ encode items f = elim f.generics.parameter_count [
   | _ ↦ "unsupported generics"
 ]
 
+abbrev pub lower_with : Compiled → Text → String
+lower_with earlier source =
+    let input : Crate = record { name = text "app"; dependencies = []; files = [ ([], source) ] } in
+    elim (compile_crate earlier input tt) [
+      | accepted (c, _) ↦ elim (take (length c.definitions - length earlier.definitions) c.definitions) [
+        | [ of_code _ f ] ↦ "scalar-v4 " ++ encode c.items f
+        | [ of_code id f, of_code callee scan, of_code _ kernel ] ↦
+            "scalar-v4 "
+            ++ encode c.items f
+            ++ "|scan "
+            ++ num id
+            ++ " "
+            ++ encode c.items scan
+            ++ "|kernel "
+            ++ num callee
+            ++ " "
+            ++ encode c.items kernel
+        | _ ↦ "expected a scalar function or a predicate, scan and kernel"
+      ]
+      | refused (Failure.invalid why) ↦ "invalid " ++ why
+      | refused _ ↦ "front end refused input"
+    ]
+
 abbrev pub lower : Text → String
 lower source =
     let start =
@@ -145,23 +174,7 @@ lower source =
               ++ "#[lang = \"mut_slice\"] pub struct MutSlice<'a,T> { start: *mut T, len: usize }")),
       ];
     } in
-    let input : Crate = record { name = text "app"; dependencies = []; files = [ ([], source) ] } in
-    elim ((compile_crate start core >>= λ next. compile_crate next input) tt) [
-      | accepted (c, _) ↦ elim c.definitions [
-        | [ of_code _ f, of_type _ _ ] ↦ "scalar-v4 " ++ encode c.items f
-        | [ of_code id f, of_code callee scan, of_code _ kernel, of_type _ _ ] ↦
-            "scalar-v4 "
-            ++ encode c.items f
-            ++ "|scan "
-            ++ num id
-            ++ " "
-            ++ encode c.items scan
-            ++ "|kernel "
-            ++ num callee
-            ++ " "
-            ++ encode c.items kernel
-        | _ ↦ "expected a scalar function or a predicate, scan and kernel"
-      ]
-      | refused (Failure.invalid why) ↦ "invalid " ++ why
-      | refused _ ↦ "front end refused input"
+    elim (compile_crate start core tt) [
+      | accepted (c, _) ↦ lower_with c source
+      | refused _ ↦ "front end refused core"
     ]

@@ -1,0 +1,16 @@
+unsafe extern "Rattle" {
+    safe fn token(i: u32) -> u32;
+    safe fn position(end: u32, accepted: u32);
+    safe fn history(prev: u32, older: u32);
+    safe fn rollback(checkpoint: u32, ple: u32);
+}
+
+pub fn settle(end: u32, width: u32, keep: u32, first: u32) {
+    position(end - (width - keep), keep - 1);
+    let last = token(keep - 1);
+    let mut older = first;
+    if keep > 1 { older = token(keep - 2); }
+    if last == 248044 { older = last; }
+    history(last, older);
+    if keep < width { rollback(keep - 1, keep); }
+}

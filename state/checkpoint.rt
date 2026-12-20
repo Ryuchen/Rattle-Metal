@@ -1,0 +1,6 @@
+pub fn checkpoint(end: u32, size: u32, chunk: u32) -> u32 {
+    if end == size { return 1; }
+    if end < 1024 { return 0; }
+    if end % chunk > 0 { return 0; }
+    ((end & (end - 1)) == 0) as u32
+}

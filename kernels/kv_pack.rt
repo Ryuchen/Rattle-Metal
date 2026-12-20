@@ -1,0 +1,22 @@
+unsafe extern "Rattle" {
+    safe fn load_half(i: u32) -> f32;
+    safe fn absolute(x: f32) -> f32;
+    safe fn max_float(x: f32) -> f32;
+    safe fn round_half(x: f32) -> f32;
+    safe fn write_scale(i: u32, x: f32);
+    safe fn nearest(x: f32) -> f32;
+    safe fn write_int8(i: u32, x: f32);
+}
+
+pub fn kv_pack(row: u32, i: u32) {
+    let v = load_half(row * 256 + i);
+    let peak = max_float(absolute(v));
+    let mut ratio = peak / 127.0f32;
+    if ratio < 0.00006103515625f32 { ratio = 0.00006103515625f32; }
+    let scale = round_half(ratio);
+    if i % 32 == 0 { write_scale(row * 136 + 128 + i / 32, scale); }
+    let mut q = nearest(v / scale);
+    if q > 127.0f32 { q = 127.0f32; }
+    if q < -127.0f32 { q = -127.0f32; }
+    write_int8(row * 272 + i, q);
+}

@@ -6,13 +6,13 @@ mkdir -p .build
     exit 1
 }
 tail -1 .build/reference.log
-python3 compiler/scalar.py --ir tests/frontend/good.rt > .build/good.ir
+python3 -B compiler/scalar.py --ir tests/frontend/good.rt > .build/good.ir
 grep -Fxq 'scalar-v4 u8;block;set 1 u8_7;set 0 v1;end;return v0' .build/good.ir
 
 sed -e 's/while i < 512/while i < 2/' -e 's/col += 256/col += 128/' \
     -e 's/stride: u32, mask: \&mut \[u8\]/mask: \&mut [u8], stride: u32/' \
     tests/frontend/mask.rt > .build/pair.rt
-python3 compiler/scalar.py --emit-mask .build/pair.rt > .build/pair.metal
+python3 -B compiler/scalar.py --emit-mask .build/pair.rt > .build/pair.metal
 xcrun clang++ -std=c++20 -I.build -x c++ - -o .build/pair <<'CPP'
 #include "pair.metal"
 int main() {

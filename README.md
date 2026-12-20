@@ -17,8 +17,11 @@
 | `make frontend` | 检查参考前端，在 ARM64 上核对扫描上界、线程组宽度和槽位顺序 |
 | `make scalar` | 从 QSA 列索引函数生成 C++ 和 Metal 共用的函数，在 ARM64 和 GPU 上对照 |
 | `make mask` | 生成并检查完整 QSA 掩码，对照手写 CPU、生成 CPU、原版 Metal 和生成 Metal |
-| `make offline` | 使用 Xcode Metal Toolchain 编译并运行列索引、掩码、融合选择和归约的离线库，独立于 `make check` |
+| `make offline` | 使用 Xcode Metal Toolchain 编译并运行列索引、掩码、融合选择、归约和五个迁移算子的离线库，独立于 `make check` |
 | `make group` | 编译并运行单内核 Top-512 掩码和 FP16 输入、FP32 累加的点积 |
+| `make generated` | 在同一套 CPU 用例上核对旧版和生成版 Argmax、KV、INT8 KV、GDN 历史及 MoE 路由 |
+| `make state-check` | 编译并执行 ARM64 会话状态测试，涵盖全部 1 至 4 行接受组合、重置标识、快照和停止条件 |
+| `make headers` | 生成供 Gabbro 使用的六个 Metal 源码头和一个状态头 |
 | `make verify-header` | 从 `.rt` 重新生成头文件，与同级 Gabbro 使用的版本逐字节比较 |
 | `make benchmark` | 在同级 Gabbro 上交替测量旧版两次调度和新版单次调度的 GPU 耗时 |
 | `make replay` | 在同级 Gabbro 的原生图上核对跨步视图和 Top-512 与 Mask 融合，需先构建 Gabbro，无需模型权重 |
@@ -38,7 +41,7 @@
 | INT8 KV | 分组、缩放因子位置、截断范围及半步输入的舍入误差和偶数规则 | 逐字节比较 4 行打包结果，含零、正负、半步和最小缩放因子 |
 | MTP 回滚 | 提交偏移、最后接受行索引和历史窗口的读取范围 | GDN 的 `accepted_history` 保留 1 或 2 行，改写拒绝行后核对全部历史 |
 
-内核是 [Gabbro 54bd9567](https://github.com/Ryuchen/Gabbro/tree/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22/src/gabbro/cpp) 的独立快照，来源见 [NOTICE](NOTICE)。修改算子时，先在 `tests/check.mm` 加能区分对错的输入，更新对应的 `.antt` 性质，再改 `metal/operators.metal` 并运行 `make check`。两个仓库不会自动同步。
+内核是 [Gabbro 54bd9567](https://github.com/Ryuchen/Gabbro/tree/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22/src/gabbro/cpp) 的独立快照，来源见 [NOTICE](NOTICE)。保留快照作为独立对照。修改算子时更新 `kernels/*.rt`、相应的性质和 `tests/check.mm` 用例，再运行 `make check offline`。两个仓库不会自动同步。
 
 使用 AnTT 快速检查器和原生自然数扩展。性质只约束手写公式，检查器没有从 Metal 自动提取语义。GPU 用例只覆盖选定输入，不能证明所有浮点结果、线程同步或整模型回滚都正确。本阶段没有移植 Rattle 的 `.rt` 编译器或 `--kernel proved`，也不生成 Metal 代码。
 
@@ -77,9 +80,32 @@ make offline
 
 [内核源码](kernels/top_mask.rt)从非负 FP32 分数选出 512 个完整块并写掩码。每行一个 256 线程的线程组，SIMD 宽度为 32。完整块不超过 512 个时，当前行的所有已有位置都可见。更长的行按分数位模式从高到低筛选四个字节，在线程组内共享直方图和截止分数。截止分数上的块全部入选时直接写结果。若只能选一部分，则从大编号开始计算同分排名。尾部仅保留已出现的位置，未来列及填充清零。输入只覆盖完整块，不能把未完成块的分数计入排名。
 
-[线程组生成器](compiler/group.py)读取参考前端导出的 MIR，将定界循环、分支、FP32 加乘、位操作和外部函数调用映射为 Metal。当前只提供两个固定入口，缓冲区和线程组数组由对应入口声明。外部函数提供 FP16 读取并提升至 FP32、SIMD 求和与排他前缀和、线程组存取、原子直方图和屏障。[点积](kernels/reduce.rt)用 8 个 SIMD 组各自产生部分和，再由第一个组完成归约。参考前端没有原生 `f16` 标量，这里的半精度限于缓冲区存储。浮点归约用可精确表示的输入对照 CPU。
+[线程组生成器](compiler/group.py)读取参考前端导出的 MIR，将定界循环、分支、FP32 四则运算与比较、位操作和外部函数调用映射为 Metal。各入口的缓冲区和线程组数组由模板声明。外部函数提供 FP16 读取并提升至 FP32、SIMD 求和与排他前缀和、线程组存取、原子直方图和屏障。[点积](kernels/reduce.rt)用 8 个 SIMD 组各自产生部分和，再由第一个组完成归约。参考前端没有原生 `f16` 标量，这里的半精度限于缓冲区存储。浮点归约用可精确表示的输入对照 CPU。
 
-在 Rattle-Metal 运行 `make .build/top_mask.h` 生成带源码摘要的头文件。更新 Gabbro 时将其复制到 `src/gabbro/cpp/top_mask.h`，运行 `make verify-header`，再分别执行两个仓库的回归。Gabbro 构建不需要相邻仓库，运行时沿用现有的 Metal 源码加载和安全数学模式。
+### 生成算子和会话状态
+
+| Rattle 入口 | Gabbro 调用方 | 保留行为 |
+| --- | --- | --- |
+| [top_token](kernels/top_token.rt) | `metal_head.h` | 完整词表或候选表内取最大值，同分取较小位置 |
+| [cache_rows](kernels/cache_rows.rt) | `metal_attention.h` | 复制旧行、追加、扩容清零与原地写入 |
+| [kv_pack](kernels/kv_pack.rt) | `kv_int8.h` | 32 元素一组，FP16 缩放因子，最近偶数舍入 |
+| [accepted_history](kernels/accepted_history.rt) | `gdn.h` | 接受 1 或 2 行后只拼接有效历史。至少 3 行时宿主直接取视图 |
+| [select_eight](kernels/select_eight.rt) | `verify.h` | 256 选 8，同分优先大 ID，保持 FP16 归一化顺序 |
+
+[state](state) 里的 `verify` 决定是否继续核对下一行。`settle` 在 1 ≤ keep ≤ width 时计算提交位置、已接受草稿数、最近两个 token 的历史、GDN 和 PLE 恢复位置。`delivery` 先排除结束标记，再调用输出回调，区分取消、达到上限和继续生成。`checkpoint` 决定保存时点，`resume` 给出预填充或命中快照后的草稿输入区间。张量、回调异常清理、快照存储和磁盘格式仍由 Gabbro 管理。
+
+运行 `make headers`，把 `.build/` 中对应的六个算子头和 `rattle_state.h` 更新到同级 Gabbro 的 `src/gabbro/cpp/`。运行 `make verify-header` 逐字节核对，再分别执行两个仓库的回归。Gabbro 构建不需要相邻仓库，运行时沿用现有的 Metal 源码加载和安全数学模式。
+
+### Darwin ARM64 和上游自举
+
+日常生成用 [Darwin 目标](compiler/Darwin.antt) 和临时挂载的参考前端。指针为 64 位，小端，最大整数对齐 16 字节，页大小 16 KiB。这个目标只用于计算内核，不提供系统调用、内存映射、线程或线程局部存储。原始上游文件保持不变。
+
+在已安装 AnTT 的机器上先运行 `make setup-bootstrap` 补齐固定提交的源码。以下两项开销较大，独立于默认检查。
+
+- `make bootstrap-inputs` 用 macOS 自带 Bash 和 BSD 工具执行上游源码生成步骤，构建 ABI 表、逻辑摘要和编译器源码摘要，检查 `.build/bootstrap/bootstrap.crates` 中的依赖顺序。这些输入对应上游 Linux x86-64 基线。
+- `make bootstrap-core` 用原生 AnTT 执行上游 Stage 0 的解析、命名和声明处理，将完整 `library/core/src` 的名称和类型交给参考前端，逐个比较 `kernels/` 和 `state/` 与日常最小 core 导出的 `scalar-v4`。该检查不编译 core 的全部函数体。建议与模型回归串行执行。
+
+[上游正式自举](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)以支持 AVX2 的 Linux x86-64 为基线，构建需要 32 GiB 内存。以上两项检查没有生成能在 Darwin 上运行的正式 `rattle` 可执行文件。ARM64 机器码后端、Mach-O 链接、宿主运行时和连续两轮自举产物比较仍待完成。
 
 ### 在 Gabbro 中回放
 
@@ -98,7 +124,7 @@ make offline
 
 `make benchmark` 使用固定随机种子 42 和相同的分数、起始位置与行数。两条路径各预热 2 轮，交替运行 21 轮，每轮重复 64 次并逐字节比较结果。输出依次为原版和融合版的 GPU 中位数、P95，单位为微秒。计时取命令缓冲区的 GPU 起止时间，排除编译、上传和模型其他算子。
 
-**验证边界**　参考前端使用含 `Copy` 和简化 `MutSlice` 的最小 core，仍带有 x86-64 目标假设。契约检查仅支持无符号整数、比较、蕴含和正整数常量除法，最多 64 条路径。`--check` 的证明目标只覆盖 `visible`。Top-512、浮点运算、屏障、扫描、GPU 绑定与整张掩码靠结构检查和执行对照验收。需要信任 MIR 导出、契约翻译、AnTT 原生扩展及平台编译器。上游正式编译器的借用检查、完整契约检查和 Darwin 自举仍待移植。
+**验证边界**　日常生成用含 `Copy` 和简化 `MutSlice` 的最小 core。契约检查仅支持无符号整数、比较、蕴含和正整数常量除法，最多 64 条路径。`--check` 的证明目标只覆盖 `visible`。Top-512、浮点运算、屏障、扫描、GPU 绑定与整张掩码靠结构检查和执行对照验收。需要信任 MIR 导出、契约翻译、AnTT 原生扩展及平台编译器。上游正式编译器的借用检查、完整契约检查和 Darwin 自举仍待移植。
 
 ### 采集 Gabbro 解码基线
 

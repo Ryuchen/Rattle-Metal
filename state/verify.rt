@@ -1,0 +1,8 @@
+unsafe extern "Rattle" {
+    safe fn token(i: u32) -> u32;
+}
+
+pub fn verify(width: u32, consumed: u32, drawn: u32) -> u32 {
+    if consumed == width { return 0; }
+    (token(consumed) == drawn) as u32
+}

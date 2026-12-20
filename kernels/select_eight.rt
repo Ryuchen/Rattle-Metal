@@ -1,0 +1,86 @@
+unsafe extern "Rattle" {
+    safe fn neg_inf() -> f32;
+    safe fn load_half(i: u32) -> f32;
+    safe fn max_float(x: f32) -> f32;
+    safe fn max_uint(x: u32) -> u32;
+    safe fn sum_float(x: f32) -> f32;
+    safe fn fast_exp(x: f32) -> f32;
+    safe fn put_value(i: u32, x: f32);
+    safe fn value(i: u32) -> f32;
+    safe fn half_bits(x: f32) -> u32;
+    safe fn from_half(x: u32) -> f32;
+    safe fn put_key(i: u32, k: u32);
+    safe fn key(i: u32) -> u32;
+    safe fn choose(i: u32, k: u32);
+    safe fn chosen(i: u32) -> u32;
+    safe fn add_half(x: f32, y: f32) -> f32;
+    safe fn div_half(x: f32, y: f32) -> f32;
+    safe fn expert(i: u32, id: u32);
+    safe fn weight(i: u32, p: f32);
+}
+
+pub fn select_eight(row: u32, lane: u32) {
+    let mut peak = neg_inf();
+    let mut i = 0u32;
+    while i < 8 {
+        let x = load_half(256 * row + 128 * (i / 4) + 4 * lane + i % 4);
+        put_value(i, x);
+        if x > peak { peak = x; }
+        i += 1;
+    }
+    peak = max_float(peak);
+    let mut total = 0.0f32;
+    let mut group = 0u32;
+    while group < 2 {
+        let mut partial = 0.0f32;
+        let mut j = group * 4;
+        while j < group * 4 + 4 {
+            let v = fast_exp(value(j) - peak);
+            put_value(j, v);
+            partial += v;
+            j += 1;
+        }
+        total += sum_float(partial);
+        group += 1;
+    }
+    i = 0;
+    while i < 8 {
+        let p = half_bits(value(i) * (1.0f32 / total));
+        let id = 128 * (i / 4) + 4 * lane + i % 4;
+        put_key(i, ((p + 1) << 8u32) | id);
+        i += 1;
+    }
+    let mut j = 0u32;
+    while j < 8 {
+        let mut best = 0u32;
+        i = 0;
+        while i < 8 {
+            let k = key(i);
+            if k > best { best = k; }
+            i += 1;
+        }
+        let winner = max_uint(best);
+        i = 0;
+        while i < 8 {
+            if key(i) == winner { put_key(i, 0); }
+            i += 1;
+        }
+        choose(7 - j, winner);
+        j += 1;
+    }
+    if lane == 0 {
+        let mut sum = 0.0f32;
+        j = 0;
+        while j < 8 {
+            sum = add_half(sum, from_half((chosen(j) >> 8u32) - 1));
+            j += 1;
+        }
+        j = 0;
+        while j < 8 {
+            let k = chosen(j);
+            expert(8 * row + j, k & 255);
+            weight(8 * row + j, div_half(from_half((k >> 8u32) - 1), sum));
+            j += 1;
+        }
+    }
+}

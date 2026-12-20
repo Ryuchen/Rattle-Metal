@@ -1,0 +1,11 @@
+unsafe extern "Rattle" {
+    safe fn draft_range(begin: u32, end: u32);
+}
+pub fn resume(size: u32, cached: u32, draft: u32) -> u32 {
+    if size == cached {
+        draft_range(draft + 1, size);
+        return 1;
+    }
+    draft_range(draft + 1, cached + 1);
+    0
+}

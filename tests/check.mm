@@ -134,7 +134,7 @@ void check_rollback(GPU& gpu) {
     puts("PASS MTP rollback: accepted GDN history independent of rejected rows");
 }
 
-int main() {
+int main(int argc, char** argv) {
     @autoreleasepool {
         try {
             GPU gpu(@"metal/operators.metal");
@@ -144,11 +144,19 @@ int main() {
                 gpu.run(@"causal_mask", {1, n, 1}, 512, {gpu.input(blocks), gpu.scalar(start), gpu.scalar(stride), out});
                 compare("QSA start=" + to_string(start) + " rows=" + to_string(n), out, expected);
             });
-            check_argmax(gpu);
-            check_routing(gpu);
-            check_cache(gpu);
-            check_quant(gpu);
-            check_rollback(gpu);
+            auto check = [](GPU& device) {
+                check_argmax(device);
+                check_routing(device);
+                check_cache(device);
+                check_quant(device);
+                check_rollback(device);
+            };
+            check(gpu);
+            for (int i = 1; i < argc; ++i) {
+                printf("Generated kernels: %s\n", argv[i]);
+                GPU generated([NSString stringWithUTF8String:argv[i]]);
+                check(generated);
+            }
         } catch (const exception& error) {
             fprintf(stderr, "FAIL %s\n", error.what());
             return 1;

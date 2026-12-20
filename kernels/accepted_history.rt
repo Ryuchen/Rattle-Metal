@@ -1,0 +1,13 @@
+unsafe extern "Rattle" {
+    safe fn copy_new(dst: u32, src: u32);
+    safe fn copy_old(dst: u32, src: u32);
+}
+
+pub fn accepted_history(i: u32, keep: u32) {
+    let src = i + keep * 2048;
+    if src < 6144 {
+        copy_old(i, src);
+        return;
+    }
+    copy_new(i, src - 6144);
+}

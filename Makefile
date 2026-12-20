@@ -4,7 +4,7 @@ ANTT := .local/antt
 RATTLE := .local/rattle
 REV := 3237c1496bb7566637d2bacf51c67d8c984d4e56
 
-check: proofs metal frontend scalar profiles mask group
+check: proofs metal frontend scalar profiles mask group generated state-check
 
 profiles:
 	python3 -B tests/test_decode_profile.py
@@ -28,8 +28,14 @@ frontend:
 scalar: .build/scalar .build/qsa.metal
 	.build/scalar .build/qsa.metal
 
-verify-header: .build/top_mask.h
-	cmp $< ../Gabbro/src/gabbro/cpp/top_mask.h
+MIGRATED := top_token cache_rows kv_pack accepted_history select_eight
+OPS := top_mask $(MIGRATED)
+HEADERS := .build/rattle_state.h $(addprefix .build/,$(addsuffix .h,$(OPS)))
+.PHONY: headers
+headers: $(HEADERS)
+
+verify-header: headers
+	@for file in $(HEADERS); do cmp "$$file" "../Gabbro/src/gabbro/cpp/$${file##*/}" || exit 1; done
 
 replay: verify-header .build/mask.metal
 	@sh tests/model.sh
@@ -50,7 +56,15 @@ group: .build/group .build/top_mask.metal .build/reduce.metal
 	@mkdir -p .build
 	xcrun clang++ $(CXXFLAGS) $< -o $@
 
-offline: .build/group .build/top_mask.metallib .build/reduce.metallib .build/scalar .build/qsa.metallib .build/mask .build/mask.metallib
+.PHONY: generated
+generated: .build/check .build/operators.metal
+	.build/check .build/operators.metal
+
+.build/operators.metal: $(addprefix .build/,$(addsuffix .metal,$(MIGRATED)))
+	cat $^ > $@.tmp && mv $@.tmp $@
+
+offline: .build/check .build/operators.metallib .build/group .build/top_mask.metallib .build/reduce.metallib .build/scalar .build/qsa.metallib .build/mask .build/mask.metallib
+	.build/check .build/operators.metallib
 	.build/scalar .build/qsa.metallib
 	.build/mask .build/mask.metallib
 	.build/group .build/top_mask.metallib .build/reduce.metallib
@@ -68,9 +82,20 @@ offline: .build/group .build/top_mask.metallib .build/reduce.metallib .build/sca
 .build/scalar: tests/scalar.mm tests/gpu.h .build/qsa.h
 	xcrun clang++ $(CXXFLAGS) -I.build $< -o $@
 
-COMPILER := compiler/scalar.py compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
+COMPILER := compiler/scalar.py compiler/darwin.py compiler/Darwin.antt compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
 
-.build/top_mask.h: kernels/top_mask.rt compiler/group.py $(COMPILER)
+.PHONY: state-check
+state-check: .build/state
+	.build/state
+
+.build/state: tests/state.cpp .build/rattle_state.h
+	xcrun clang++ -std=c++20 -O2 -Wall -Wextra -arch arm64 -I.build $< -o $@
+
+.build/rattle_state.h: $(wildcard state/*.rt) compiler/state.py compiler/group.py $(COMPILER)
+	@mkdir -p .build
+	python3 -B compiler/state.py > $@.tmp && mv $@.tmp $@
+
+.build/%.h: kernels/%.rt compiler/group.py $(COMPILER)
 	@mkdir -p .build
 	python3 -B compiler/group.py --header $< > $@.tmp && mv $@.tmp $@
 
@@ -80,14 +105,26 @@ COMPILER := compiler/scalar.py compiler/src/Lib.antt compiler/antt-project.json 
 
 .build/mask.metal: tests/frontend/mask.rt compiler/mask.in $(COMPILER)
 	@mkdir -p .build
-	python3 compiler/scalar.py --emit-mask $< > $@.tmp && mv $@.tmp $@
+	python3 -B compiler/scalar.py --emit-mask $< > $@.tmp && mv $@.tmp $@
 
 .build/qsa.h: tests/frontend/qsa.rt $(COMPILER)
 	@mkdir -p .build
-	python3 compiler/scalar.py --emit-unchecked $< > $@.tmp && mv $@.tmp $@
+	python3 -B compiler/scalar.py --emit-unchecked $< > $@.tmp && mv $@.tmp $@
 
 examples:
 	$(ANTT) check --no-cache $(RATTLE)/antt/lib/native/src/OmegaExamples.antt
+
+.PHONY: setup-bootstrap bootstrap-inputs bootstrap-core
+setup-bootstrap: setup
+	git -C $(RATTLE) sparse-checkout add antt x86-model rattle/bazel rattle/bootstrap rattle/compiler rattle/library rattle/logic rattle/third_party
+
+bootstrap-inputs:
+	@test "$$(git -C $(RATTLE) rev-parse HEAD)" = "$(REV)" && git -C $(RATTLE) diff --exit-code HEAD -- antt rattle x86-model
+	bash compiler/inputs.sh
+
+bootstrap-core:
+	@mkdir -p .build
+	python3 -B compiler/stage0.py
 
 setup:
 	@if [ ! -d $(RATTLE)/.git ]; then \
