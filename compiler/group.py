@@ -7,6 +7,7 @@ from pathlib import Path
 from packed import decode
 from scalar import lower
 from specialize import Function
+from tiles import TILES
 
 BINARY = {
     "add32": "+",
@@ -395,14 +396,12 @@ def body(
     return "\n".join(lines)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("source", type=Path)
-    parser.add_argument("--mir", type=Path)
-    parser.add_argument("--header", action="store_true")
-    args = parser.parse_args()
-    src = args.source.read_bytes()
-    kernel = args.source.stem
+def kernel_bindings(kernel, src):
+    if kernel in TILES:
+        entry, mapping, ops = TILES[kernel]
+        calls = CALLS | ops
+        declared = bindings(src.decode(), kernel, list(mapping), calls)
+        return entry, list(mapping.values()), declared, calls
     entry, params = {
         "gdn_gate": (GDN_GATE, ["token", "head", "lane"]),
         "gdn_update": (GDN_UPDATE, ["head", "channel", "lane", "count", "save"]),
@@ -455,6 +454,18 @@ def main():
         params = ["pos.x", "pos.y"]
     elif kernel == "gate_heads":
         params = ["group.x", "group.y", "groups.y", "lane"]
+    return entry, params, declared, CALLS
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--mir", type=Path)
+    parser.add_argument("--header", action="store_true")
+    args = parser.parse_args()
+    src = args.source.read_bytes()
+    kernel = args.source.stem
+    entry, params, declared, calls = kernel_bindings(kernel, src)
     code = (
         "#include <metal_stdlib>\nusing namespace metal;\n"
         + entry
@@ -463,6 +474,7 @@ def main():
             mir_entry(args.mir, kernel, declared) if args.mir else lower(src),
             params,
             declared,
+            calls,
         )
         + "\n}"
     )

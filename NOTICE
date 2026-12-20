@@ -16,6 +16,11 @@ bindings in compiler/group.py adapt Gabbro model.h, weights.h, gdn.h and
 attention_ops.h (Apache-2.0).
 Source: https://github.com/Ryuchen/Gabbro/tree/c0973430b98b05a6a06f4a8a1ae5f8275bcb4dfa/src/gabbro/cpp
 
+kernels/tiles/*.rt and compiler/tiles.py adapt prompt_gemm.h, gdn_prompt.h
+and indexed_attention.h from Gabbro (Apache-2.0). The GDN update follows
+the eight-row solve and FP32 reduction order in MLX gated_delta_update.h.
+Source: https://github.com/Ryuchen/Gabbro/tree/6e79231429bada2fa0121d4031733f6a4e2eb3b2/src/gabbro/cpp
+
 oMLX
 Copyright 2025 oMLX contributors
 

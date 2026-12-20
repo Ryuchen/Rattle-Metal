@@ -5,6 +5,9 @@
 #include <stdio.h>
 
 typedef struct { uint32_t row, col; } Point;
+typedef struct { uint8_t first; uint32_t second; } BorrowedPair;
+extern BorrowedPair rattle_borrow_pair(const BorrowedPair*);
+extern uint16_t rattle_borrow_scalar(const uint16_t*);
 typedef struct { uintptr_t key; Point point; } Entry;
 typedef struct { uint8_t head; Point point; uintptr_t length; } Span;
 _Static_assert(sizeof(Point) == 8 && sizeof(Span) == 24, "Darwin argument sizes");
@@ -46,6 +49,11 @@ extern uint32_t rattle_marked_sum(uint32_t, uint32_t);
 extern uint32_t rattle_through_marker(uint32_t, uint32_t);
 extern uint32_t rattle_point_or(MaybePoint, uint32_t);
 int main(void) {
+    BorrowedPair pair = {19, 0x89abcdef};
+    BorrowedPair copy = rattle_borrow_pair(&pair);
+    assert(copy.first == 19 && copy.second == 0x89abcdef);
+    uint16_t packed[] = {0x81ef, 0xffff};
+    assert(rattle_borrow_scalar(packed) == 0x81ef);
     assert(rattle_marked_sum(11, 31) == 42);
     assert(rattle_through_marker(17, 19) == 36);
     assert(rattle_point_or((MaybePoint){1, {7, 13}}, 31) == 20);

@@ -229,6 +229,67 @@ void check_layer_kernels(GPU& gpu) {
     puts("PASS RoPE rounding and strides, GDN recurrence, checkpoints and normalization");
 }
 
+void check_quant_tiles(GPU& gpu) {
+    constexpr unsigned m = 9, n = 40, k = 512;
+    vector<Half> x(m*k), scale(n*k/64), bias(scale.size()), expected(m*n);
+    vector<unsigned char> packed(n*k*3/8);
+    for (unsigned i = 0; i < x.size(); ++i) x[i] = int(i % 5) - 2;
+    for (unsigned i = 0; i < scale.size(); ++i) {
+        scale[i] = (i%3+1)*0.25f;
+        bias[i] = int(i%7)-3;
+    }
+    for (unsigned i = 0; i < n*k; ++i) {
+        unsigned code = (i*3+i/13)%8;
+        for (unsigned bit = 0; bit < 3; ++bit)
+            packed[(3*i+bit)/8] |= ((code>>bit)&1) << ((3*i+bit)%8);
+        float weight = code*float(scale[i/64])+bias[i/64];
+        for (unsigned row = 0; row < m; ++row)
+            expected[row*n+i/k] += weight*x[row*k+i%k];
+    }
+    auto y = gpu.output(expected.size()*sizeof(Half));
+    auto a = gpu.input(x), b = gpu.input(packed), s = gpu.input(scale), z = gpu.input(bias);
+    gpu.run(@"prompt_gemm", {2, 1, 1}, 128, {a, b, s, z, gpu.input(vector<unsigned>{m,n,k,k,1}), y});
+    compare("3-bit tile with partial rows and columns", y, expected);
+    auto short_out = gpu.output(y.length);
+    gpu.run(@"prompt_matrix", {n/8, 2, 1}, 128, {a, b, s, z, gpu.scalar(k), gpu.scalar(m), short_out});
+    compare("3-bit striped projection", short_out, expected);
+}
+
+void check_prompt_delta(GPU& gpu) {
+    constexpr unsigned count = 9, width = 32*128;
+    vector<Half> keys(count*width/2), values(count*width), beta(count*32, 1);
+    vector<float> decay(count*32, 1), initial(width*128), expected(initial.size());
+    for (unsigned i = 5; i < keys.size(); i += 128) keys[i] = 1;
+    for (unsigned i = 0; i < values.size(); ++i) values[i] = int(i%13)-6;
+    for (unsigned i = 0; i < width; ++i) expected[i*128+5] = values[(count-1)*width+i];
+    auto out = gpu.output(values.size()*sizeof(Half)), state = gpu.output(initial.size()*sizeof(float));
+    auto k = gpu.input(keys);
+    gpu.run(@"prompt_delta", {1,4,32}, 32, {k,k,gpu.input(values),gpu.input(decay),
+            gpu.input(beta),gpu.input(initial),gpu.scalar(count),out,state}, {}, 4);
+    compare("GDN output across the eight-row boundary", out, values);
+    compare("GDN final state after tail", state, expected);
+}
+
+void check_sparse_tiles(GPU& gpu) {
+    constexpr unsigned rows = 2, length = 2052, width = 256, stride = length*width;
+    vector<Half> q(16*rows*width), keys(2*stride), values(keys.size()), expected(q.size());
+    vector<unsigned> selected(rows*512);
+    for (unsigned i = 0; i < selected.size(); ++i) selected[i] = i%512;
+    for (unsigned head = 0; head < 2; ++head) {
+        for (unsigned j = 0; j < width; ++j) {
+            Half tail = (head+1)*(j%7+1);
+            for (unsigned i = 2048; i < length; ++i) values[head*stride+i*width+j] = tail;
+            for (unsigned h = 0; h < 8; ++h)
+                expected[(head*8+h)*rows*width+j] = 3.f*tail/2051;
+        }
+    }
+    auto y = gpu.output(expected.size()*sizeof(Half));
+    auto dims = gpu.input(vector<unsigned>{rows, length-rows, stride, width, stride, width});
+    gpu.run(@"indexed_attention", {rows,2,1}, 128,
+            {gpu.input(q),gpu.input(keys),gpu.input(values),gpu.input(selected),dims,y});
+    compare("512 selected blocks with and without a causal tail", y, expected);
+}
+
 int main(int argc, char** argv) {
     @autoreleasepool {
         try {
@@ -253,7 +314,13 @@ int main(int argc, char** argv) {
                 GPU generated([NSString stringWithUTF8String:argv[i]]);
                 check(generated);
                 check_gates(generated);
-                if (layers) check_layer_kernels(generated);
+                if (layers) {
+                    check_layer_kernels(generated);
+                    check_quant_tiles(generated);
+                    check_prompt_delta(generated);
+                    check_sparse_tiles(generated);
+                    puts("PASS 3-bit products, GDN prompt tail and indexed attention");
+                }
             }
         } catch (const exception& error) {
             fprintf(stderr, "FAIL %s\n", error.what());

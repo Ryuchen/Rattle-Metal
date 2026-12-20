@@ -6,11 +6,17 @@
 // The pinned bootstrap numbers items across the standard library and compiler.
 typedef struct { uint32_t depth; } CompilationConfig;
 typedef struct { uint64_t bits; } ItemId;
+typedef struct { uint8_t kind; uintptr_t offset; } DecodeError;
+typedef struct { const uint8_t* data; uintptr_t length; } Bytes;
+typedef struct { Bytes bytes; } Reader;
 extern CompilationConfig rattle_item_31937(uint32_t);
 extern uint32_t rattle_item_31938(CompilationConfig);
 extern bool rattle_item_31940(CompilationConfig, CompilationConfig);
 extern ItemId rattle_item_32112(uint64_t);
 extern uint64_t rattle_item_32113(ItemId);
+extern DecodeError rattle_item_32516(uint8_t, uintptr_t);
+extern Reader rattle_item_32932(Bytes);
+extern int64_t rattle_item_33016(const int64_t*);
 
 int main(void) {
     CompilationConfig a = rattle_item_31937(128), b = rattle_item_31937(256);
@@ -19,5 +25,12 @@ int main(void) {
     ItemId item = rattle_item_32112(UINT64_C(0x82fedcba456789ab));
     assert(item.bits == UINT64_C(0x82fedcba456789ab));
     assert(rattle_item_32113((ItemId){UINT64_MAX}) == UINT64_MAX);
-    puts("PASS native compiler limits::CompilationConfig and base::ItemId");
+    DecodeError error = rattle_item_32516(4, UINT64_C(0x10000000f));
+    assert(error.kind == 4 && error.offset == UINT64_C(0x10000000f));
+    const uint8_t data[] = {0x81, 0x0, 0xff};
+    Reader reader = rattle_item_32932((Bytes){data, sizeof(data)});
+    assert(reader.bytes.data == data && reader.bytes.length == sizeof(data));
+    int64_t element = INT64_MIN + 5;
+    assert(rattle_item_33016(&element) == element);
+    puts("PASS native CompilationConfig, ItemId, DecodeError, MIR Reader and element copy");
 }

@@ -1,0 +1,67 @@
+unsafe extern "Rattle" {
+    safe fn zero_tile() -> u32;
+    safe fn accumulate(a: u32, b: u32, acc: u32) -> u32;
+    safe fn min_index(a: u32, b: u32) -> u32;
+    safe fn input_row(a: u32) -> u32;
+    safe fn read_eight(index: u32, valid: bool) -> u32;
+    safe fn stage_weights(dst: u32, pair: u32);
+    safe fn stage_input(dst: u32, index: u32, valid: bool);
+    safe fn sync_group();
+    safe fn left(i: u32) -> u32;
+    safe fn right(i: u32) -> u32;
+    safe fn store_element(dst: u32, tile: u32, lane: u32);
+}
+
+pub fn quant_tile(first: u32, limit: u32, block: u32, part: u32, rows: u32, cols: u32, width: u32, span: u32, length: u32, tid: u32, warp: u32, lane: u32) {
+    let row = tid / 4;
+    let col = tid % 4 * 8;
+    let r = (lane & 16) / 4 + (lane / 2 & 3);
+    let c = (lane / 2 & 4) + 2 * (lane & 1);
+    let m = warp / 2 * 16 + r;
+    let n = warp % 2 * 16 + c;
+    let base = block * 32;
+    let a = input_row(min_index(first + row, limit - 1));
+    let b = min_index(base + row, cols - 1);
+    let mut acc00 = zero_tile();
+    let mut acc01 = zero_tile();
+    let mut acc10 = zero_tile();
+    let mut acc11 = zero_tile();
+    let mut start = 0;
+    while start < length {
+        let offset = part * span + start + col;
+        let valid = start + col < length;
+        let weights = read_eight(b * width + offset, valid);
+        sync_group();
+        stage_weights(row * 40 + col, weights);
+        stage_input(row * 40 + col, a * width + offset, valid);
+        sync_group();
+        let mut k = 0;
+        while k < 32 {
+            let a0 = left(m * 40 + k + c);
+            let a1 = left((m + 8) * 40 + k + c);
+            let b0 = right(n * 40 + k + r);
+            let b1 = right((n + 8) * 40 + k + r);
+            acc00 = accumulate(a0, b0, acc00);
+            acc01 = accumulate(a0, b1, acc01);
+            acc10 = accumulate(a1, b0, acc10);
+            acc11 = accumulate(a1, b1, acc11);
+            k = k + 8;
+        }
+        start = start + 32;
+    }
+    let y = first + m;
+    let mut j = 0;
+    while j < 2 {
+        let z = base + n + j;
+        let dest = (part * rows + y) * cols + z;
+        if y < limit {
+            if z < cols { store_element(dest, acc00, j); }
+            if z + 8 < cols { store_element(dest + 8, acc01, j); }
+        }
+        if y + 8 < limit {
+            if z < cols { store_element(dest + 8 * cols, acc10, j); }
+            if z + 8 < cols { store_element(dest + 8 * cols + 8, acc11, j); }
+        }
+        j = j + 1;
+    }
+}

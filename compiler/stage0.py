@@ -188,7 +188,7 @@ def main():
     mode.add_argument(
         "--compiler",
         action="store_true",
-        help="translate the first compiler crates through base",
+        help="translate the first compiler crates through mir",
     )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
@@ -285,11 +285,19 @@ def main():
             every = f"(then_named {every} {module})"
             items = f"(items_of {every} {module})"
             scopes.append((tuple(crates), items))
-            if name == ("base" if args.compiler else "std"):
+            if name == ("mir" if args.compiler else "std"):
                 break
         if args.compiler:
             first = crates.index("Std") + 1
-            if crates[first:] != ["Std_lemmas", "Goal_lemmas", "Limits", "Base"]:
+            if crates[first:] != [
+                "Std_lemmas",
+                "Goal_lemmas",
+                "Limits",
+                "Base",
+                "Encoding",
+                "Stack",
+                "Mir",
+            ]:
                 raise ValueError(f"unexpected compiler crates: {crates[first:]}")
             header = (src / "Std_lemmas.antt").read_text()
             start = int(

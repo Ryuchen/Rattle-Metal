@@ -69,3 +69,8 @@ pub enum MaybePoint { Missing, Present(Point<u32>) }
 pub fn point_or(p: MaybePoint, x: u32) -> u32 {
     match p { MaybePoint::Present(point) => from_point(point), MaybePoint::Missing => x }
 }
+
+pub struct BorrowedPair { pub first: u8, pub second: u32 }
+impl Copy for BorrowedPair {}
+pub fn borrow_pair(p: &BorrowedPair) -> BorrowedPair { *p }
+pub fn borrow_scalar(p: &u16) -> u16 { *p }

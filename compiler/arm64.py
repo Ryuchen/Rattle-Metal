@@ -199,12 +199,20 @@ def assembly(fn: Function, signatures: dict) -> str:
         branch(target if kind == "block" else None, conditional)
         return target
 
-    def transfer(index, kind, position, *, outgoing, result=False):
+    def memory(kind, position, offset, outgoing):
+        instruction = "str" if outgoing else "ldr"
+        if WIDTH[kind] <= 8:
+            instruction += "b"
+        elif WIDTH[kind] == 16:
+            instruction += "h"
+        emit(f"{instruction} {register(kind, 9)}, [x{position}, #{offset}]")
+
+    def transfer(index, kind, position, *, outgoing, result=False, borrowed=False):
         check_local(index, kind)
         if int(index) not in fn.aggregates:
             raise ValueError(f"unsupported aggregate type {kind}")
         shape, fields = fn.aggregates[int(index)]
-        indirect = shape.size > 16
+        indirect = borrowed or shape.size > 16
         words = 1 if indirect else (shape.size + 7) // 8
         if position + words > 8:
             raise ValueError("aggregate parameter spills to stack")
@@ -237,12 +245,7 @@ def assembly(fn: Function, signatures: dict) -> str:
                     emit("b.ne " + skip)
                     emit(f"mov x9, #{sentinel}")
             if indirect:
-                instruction = "str" if outgoing else "ldr"
-                if WIDTH[ty] <= 8:
-                    instruction += "b"
-                elif WIDTH[ty] == 16:
-                    instruction += "h"
-                emit(f"{instruction} {register(ty, 9)}, [x{position}, #{offset}]")
+                memory(ty, position, offset, outgoing)
             else:
                 word = position + offset // 8
                 operation = f"bfi x{word}, x9" if outgoing else f"ubfx x9, x{word}"
@@ -347,6 +350,14 @@ def assembly(fn: Function, signatures: dict) -> str:
                 ptr, kind, value = args
             else:
                 dst, ptr, kind = args
+                if ptr not in storage and kind != "unit":
+                    get("v" + ptr, 0, "ptr")
+                    if kind in SCALARS:
+                        memory(kind, 0, 0, False)
+                        put(dst, kind)
+                    else:
+                        transfer(dst, kind, 0, outgoing=False, borrowed=True)
+                    continue
             if (
                 ptr not in storage
                 or storage[ptr][0] != kind

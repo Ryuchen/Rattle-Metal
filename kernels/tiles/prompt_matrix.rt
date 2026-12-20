@@ -1,0 +1,63 @@
+unsafe extern "Rattle" {
+    safe fn zero_tile() -> u32;
+    safe fn accumulate(a: u32, b: u32, acc: u32) -> u32;
+    safe fn read_byte(i: u32) -> u32;
+    safe fn affine(i: u32, q: u32) -> f32;
+    safe fn put_weight(i: u32, x: f32);
+    safe fn put_input(i: u32, x: f32);
+    safe fn weights_tile() -> u32;
+    safe fn input_tile() -> u32;
+    safe fn read_input(i: u32) -> f32;
+    safe fn store_sum(slot: u32, a: u32);
+    safe fn read_sum(slot: u32, i: u32) -> f32;
+    safe fn sync_group();
+    safe fn write_output(i: u32, x: f32);
+}
+
+pub fn prompt_matrix(lane: u32, stripe: u32, col: u32, row: u32, columns: u32, width: u32, rows: u32, bits: u32, group: u32) {
+    let r = (lane & 16) / 4 + (lane / 2 & 3);
+    let c = (lane / 2 & 4) + 2 * (lane & 1);
+    let output = col * 8 + r;
+    let token = row * 8 + c;
+    let mut acc = zero_tile();
+    let mut base = stripe * 128;
+    while base < width {
+        let mut j = 0;
+        while j < 16 {
+            let mut i = 0;
+            while i < 2 {
+                let index = output * width + base + 16 * (c + i) + j;
+                let byte = (index / 8) * bits + j % 8 * bits / 8;
+                let shift = j * bits % 8;
+                let mut word = read_byte(byte);
+                if shift + bits > 8 { word = word | (read_byte(byte + 1) << 8u32); }
+                let q = (word >> shift) & ((1u32 << bits) - 1);
+                put_weight(i, affine(index / group, q));
+                let mut x = 0.0f32;
+                if token + i < rows { x = read_input((token + i) * width + base + 16 * r + j); }
+                put_input(i, x);
+                i = i + 1;
+            }
+            acc = accumulate(weights_tile(), input_tile(), acc);
+            j = j + 1;
+        }
+        base = base + 512;
+    }
+    store_sum(stripe * 32 + lane, acc);
+    sync_group();
+    if stripe == 0 {
+        let mut i = 0;
+        while i < 2 {
+            if token + i < rows {
+                let mut total = read_sum(lane, i);
+                let mut s = 1;
+                while s < 4 {
+                    total = total + read_sum(s * 32 + lane, i);
+                    s = s + 1;
+                }
+                write_output((token + i) * columns * 8 + output, total);
+            }
+            i = i + 1;
+        }
+    }
+}
