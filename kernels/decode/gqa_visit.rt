@@ -1,0 +1,34 @@
+unsafe extern "Rattle" {
+    safe fn fused_multiply_add(x0: f32, x1: f32, x2: f32) -> f32;
+    safe fn query_lane(x0: u32) -> f32;
+    safe fn key_at(x0: u32, x1: u32) -> f32;
+    safe fn sum_float(x0: f32) -> f32;
+    safe fn larger(x0: f32, x1: f32) -> f32;
+    safe fn old_peak() -> f32;
+    safe fn fast_exp(x0: f32) -> f32;
+    safe fn update_stats(x0: f32, x1: f32);
+    safe fn old_mass() -> f32;
+    safe fn value_at(x0: u32, x1: u32) -> f32;
+    safe fn store_lane(x0: u32, x1: f32);
+    safe fn read_lane(x0: u32) -> f32;
+}
+
+pub fn gqa_visit(t: u32, lane: u32, ks: u32, vs: u32) {
+    let mut dot = 0.0f32;
+    let mut i = 0;
+    while i < 8 {
+        dot = fused_multiply_add(query_lane(i), key_at(t * ks, lane * 8 + i), dot);
+        i = i + 1;
+    }
+    let score = sum_float(dot);
+    let next = larger(old_peak(), score);
+    let a = fast_exp(old_peak() - next);
+    let b = fast_exp(score - next);
+    update_stats(next, fused_multiply_add(old_mass(), a, b));
+    i = 0;
+    while i < 8 {
+        let x = value_at(t * vs, lane * 8 + i);
+        store_lane(i, fused_multiply_add(read_lane(i), a, b * x));
+        i = i + 1;
+    }
+}

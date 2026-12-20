@@ -88,6 +88,7 @@ formal-layers: .build/check $(addprefix .build/,$(addsuffix .metal,$(filter-out 
 	@sh tests/layers.sh "$(MIR_DIR)"
 
 verify-layers: formal-layers
+	@cmp .build/layers/decode.h ../Gabbro/src/gabbro/cpp/rattle/decode.h
 	@for name in $(GATES) gdn_gate gdn_update rotate_heads $(basename $(notdir $(wildcard kernels/tiles/*.rt))); do cmp ".build/layers/$$name.h" "../Gabbro/src/gabbro/cpp/$$name.h" || exit 1; done
 	@for src in layers/*.rt; do name=$$(basename "$$src" .rt); cmp ".build/layers/$$name.inc" "../Gabbro/src/gabbro/cpp/rattle/$$name.inc" || exit 1; done
 

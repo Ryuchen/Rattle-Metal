@@ -48,8 +48,42 @@ typedef struct { uint32_t tag; Point payload; } MaybePoint;
 extern uint32_t rattle_marked_sum(uint32_t, uint32_t);
 extern uint32_t rattle_through_marker(uint32_t, uint32_t);
 extern uint32_t rattle_point_or(MaybePoint, uint32_t);
+extern const uint32_t* rattle_borrow_col(const Span*);
+extern uint32_t rattle_replace_point(Span*, Point);
+extern uint8_t rattle_wrap(uint8_t, bool);
+extern uint32_t rattle_unwrap(uint8_t);
+typedef struct { uint32_t key; uint8_t tag; } Mixed;
+extern Mixed rattle_mixed(bool, bool, uint32_t);
+extern uint32_t rattle_read_mixed(Mixed);
+extern uint32_t rattle_read_borrowed(const Mixed*);
+extern uint32_t rattle_local_col(uint32_t, uint32_t);
+extern uint32_t rattle_borrowed_tuple(const BorrowedPair*);
+
 int main(void) {
+    Span borrowed = {7, {19, 23}, UINTPTR_MAX};
+    const uint32_t* col = rattle_borrow_col(&borrowed);
+    assert(col == &borrowed.point.col);
+    assert(rattle_replace_point(&borrowed, (Point){5, 11}) == 23);
+    assert(*col == 11 && borrowed.point.row == 5);
+    assert(borrowed.head == 7 && borrowed.length == UINTPTR_MAX);
+    for (uint8_t i = 0; i <= 2; ++i) {
+        assert(rattle_wrap(i, true) == i);
+        assert(rattle_unwrap(i) == i);
+    }
+    assert(rattle_wrap(0, false) == UINT8_MAX);
+    assert(rattle_unwrap(UINT8_MAX) == 3);
+    Mixed byte = rattle_mixed(true, false, 42);
+    Mixed data = rattle_mixed(false, true, 42);
+    Mixed empty = rattle_mixed(false, false, 42);
+    assert(byte.tag == 2 && rattle_read_mixed(byte) == 33);
+    assert(data.tag == 1 && data.key == 42 && rattle_read_mixed(data) == 42);
+    assert(empty.tag == 4 && rattle_read_mixed(empty) == 0);
+    assert(rattle_read_borrowed(&byte) == 33);
+    assert(rattle_read_borrowed(&data) == 42);
+    assert(rattle_read_borrowed(&empty) == 0);
+    assert(rattle_local_col(19, 31) == 19);
     BorrowedPair pair = {19, 0x89abcdef};
+    assert(rattle_borrowed_tuple(&pair) == 0x89abcdef);
     BorrowedPair copy = rattle_borrow_pair(&pair);
     assert(copy.first == 19 && copy.second == 0x89abcdef);
     uint16_t packed[] = {0x81ef, 0xffff};

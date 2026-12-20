@@ -1,0 +1,36 @@
+unsafe extern "Rattle" {
+    safe fn reset_count();
+    safe fn sync_group();
+    safe fn expert_at(x0: u32) -> u32;
+    safe fn reserve_block() -> u32;
+    safe fn meta(x0: u32, x1: u32);
+    safe fn publish_count();
+}
+
+pub fn route_blocks(expert: u32, count: u32) {
+    if expert == 0 { reset_count(); }
+    sync_group();
+    let mut lo = 0u32;
+    let mut hi = count;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if expert_at(mid) < expert { lo = mid + 1; } else { hi = mid; }
+    }
+    let mut row = lo;
+    hi = count;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if expert_at(mid) <= expert { lo = mid + 1; } else { hi = mid; }
+    }
+    while row < lo {
+        let slot = reserve_block() * 3;
+        let mut rows = lo - row;
+        if rows > 32 { rows = 32; }
+        meta(slot, row);
+        meta(slot + 1, expert);
+        meta(slot + 2, rows);
+        row = row + 32;
+    }
+    sync_group();
+    if expert == 0 { publish_count(); }
+}

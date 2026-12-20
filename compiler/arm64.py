@@ -207,6 +207,21 @@ def assembly(fn: Function, signatures: dict) -> str:
             instruction += "h"
         emit(f"{instruction} {register(kind, 9)}, [x{position}, #{offset}]")
 
+    def map_tag(source, target, default, pairs):
+        get(f"{target}_{default}", 11)
+        for before, after in pairs:
+            get(f"{source}_{before}", 10)
+            emit("cmp x9, x10")
+            get(f"{target}_{after}", 10)
+            emit("csel x11, x10, x11, eq")
+        emit("mov x9, x11")
+
+    def pointer(base, offset):
+        get(base, 0, "ptr")
+        if offset:
+            get("usize_" + offset[0], 9)
+            emit("add x0, x0, x9")
+
     def transfer(index, kind, position, *, outgoing, result=False, borrowed=False):
         check_local(index, kind)
         if int(index) not in fn.aggregates:
@@ -222,12 +237,16 @@ def assembly(fn: Function, signatures: dict) -> str:
             else:
                 buffer_address(8, shape.size)
             position = 8
-        elif outgoing and indirect:
+        elif outgoing and indirect and not borrowed:
             buffer_address(position, shape.size)
-        elif outgoing:
+        elif outgoing and not indirect:
             for reg in range(position, position + words):
                 emit(f"mov x{reg}, #0")
         for leaf, (local, (offset, ty)) in enumerate(zip(fields, shape.leaves)):
+            if ty == "unit":
+                if not outgoing:
+                    put(local, "unit")
+                continue
             guards = shape.guards.get(leaf, ()) if outgoing else ()
             skip = f"L_{fn.name}_skip_{len(lines)}"
             for tag, value in guards:
@@ -236,14 +255,16 @@ def assembly(fn: Function, signatures: dict) -> str:
                 emit("cmp x9, x10")
                 emit("b.ne " + skip)
             logical = ty
-            if leaf in shape.niches:
-                empty, sentinel, ty = shape.niches[leaf]
+            niche = shape.niches.get(leaf)
+            if niche:
+                ty = niche.kind
             if outgoing:
                 get("v" + local, 9, logical)
-                if leaf in shape.niches:
-                    emit(f"cmp w9, #{empty}")
-                    emit("b.ne " + skip)
-                    emit(f"mov x9, #{sentinel}")
+                if niche:
+                    get(f"{logical}_{niche.host}", 10)
+                    emit("cmp x9, x10")
+                    emit("b.eq " + skip)
+                    map_tag(logical, ty, 0, niche.guests.items())
             if indirect:
                 memory(ty, position, offset, outgoing)
             else:
@@ -253,14 +274,18 @@ def assembly(fn: Function, signatures: dict) -> str:
             if outgoing and (guards or leaf in shape.niches):
                 lines.append(skip + ":")
             if not outgoing:
-                if leaf in shape.niches:
-                    emit(f"cmp x9, #{sentinel}")
-                    emit("cset w9, " + ("eq" if empty else "ne"))
+                if niche:
+                    map_tag(
+                        ty,
+                        logical,
+                        niche.host,
+                        ((bits, guest) for guest, bits in niche.guests.items()),
+                    )
                 put(local, logical)
         return position + words
 
-    def buffer_address(reg, size):
-        key = ("buffer", reg, size)
+    def buffer_address(reg, size, owner=None):
+        key = ("buffer", reg, size, owner)
         if key not in slots:
             if len(slots) % 2:
                 slot(("padding", key))
@@ -345,24 +370,42 @@ def assembly(fn: Function, signatures: dict) -> str:
             storage[ptr] = (kind, f"slot{pc}")
         elif op == "free":
             del storage[args[0]]
+        elif op == "frame":
+            dst, size = args
+            buffer_address(0, max(1, int(size)), pc)
+            put(dst, "ptr", 0)
+        elif op == "address":
+            dst, base, *offset = args
+            pointer(base, offset)
+            put(dst, "ptr", 0)
         elif op in ("store", "load"):
-            if op == "store":
-                ptr, kind, value = args
+            store = op == "store"
+            if store:
+                ptr, kind, value, *offset = args
             else:
-                dst, ptr, kind = args
-                if ptr not in storage and kind != "unit":
-                    get("v" + ptr, 0, "ptr")
-                    if kind in SCALARS:
-                        memory(kind, 0, 0, False)
+                dst, ptr, kind, *offset = args
+            if ptr not in storage:
+                pointer("v" + ptr, offset)
+                if kind in SCALARS:
+                    if store:
+                        get(value, 9, kind)
+                    memory(kind, 0, 0, store)
+                    if not store:
                         put(dst, kind)
-                    else:
-                        transfer(dst, kind, 0, outgoing=False, borrowed=True)
-                    continue
-            if (
-                ptr not in storage
-                or storage[ptr][0] != kind
-                or kind not in SCALARS | {"unit"}
-            ):
+                elif kind != "unit":
+                    if store and not value.startswith("v"):
+                        raise ValueError("expected aggregate local")
+                    transfer(
+                        value[1:] if store else dst,
+                        kind,
+                        0,
+                        outgoing=store,
+                        borrowed=True,
+                    )
+                elif not store:
+                    put(dst, kind)
+                continue
+            if offset or storage[ptr][0] != kind or kind not in SCALARS | {"unit"}:
                 raise ValueError("unsupported stack access")
             key = storage[ptr][1]
             address = slot(key)
@@ -410,6 +453,11 @@ def assembly(fn: Function, signatures: dict) -> str:
             if WIDTH[target] < 32:
                 emit(f"ubfx w9, w9, #0, #{WIDTH[target]}")
             put(dst, target)
+        elif op == "decode_niche":
+            dst, value, host, *guests = args
+            kind = get(value, 9)
+            map_tag(kind, "u32", host, (pair.split("_")[::-1] for pair in guests))
+            put(dst, "u32")
         elif op == "decode_tag":
             dst, value, *tags = args
             kind = get(value, 10)

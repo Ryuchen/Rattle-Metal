@@ -193,10 +193,18 @@ class Reader:
             return ("fnptr", dst, self.target(str(self.number(8))))
         if tag == 24:
             return ("table", dst, str(self.count()))
-        if tag == 13:
+        if tag in (13, 14):
             ptr, kind, fields = self.place()
             if fields:
-                return ("field", dst, ptr, fields, kind)
+                return (
+                    "field" if tag == 13 else "field_address",
+                    dst,
+                    ptr,
+                    fields,
+                    kind,
+                )
+            if tag == 14:
+                return ("address", dst, "v" + ptr)
             return ("load", dst, ptr, kind)
         if tag in (4, 5):
             return (

@@ -1,0 +1,121 @@
+unsafe extern "Rattle" {
+    safe fn load_weights(x0: u32, x1: u32);
+    safe fn read_component(x0: u32) -> f32;
+    safe fn fused_multiply_add(x0: f32, x1: f32, x2: f32) -> f32;
+    safe fn gate_weight(x0: u32) -> f32;
+    safe fn up_weight(x0: u32) -> f32;
+    safe fn add_gate(x0: u32, x1: u32, x2: f32, x3: f32);
+    safe fn add_up(x0: u32, x1: u32, x2: f32, x3: f32);
+    safe fn set_result(x0: u32, x1: f32);
+    safe fn sum_float(x0: f32) -> f32;
+    safe fn gate(x0: u32) -> f32;
+    safe fn up(x0: u32) -> f32;
+    safe fn store_one(x0: u32, x1: u32);
+    safe fn project_gate(x0: u32, x1: u32);
+    safe fn write_component(x0: u32, x1: f32);
+    safe fn result(x0: u32) -> f32;
+    safe fn project_shared(x0: u32, x1: u32, x2: u32);
+    safe fn store_two(x0: u32, x1: u32);
+    safe fn route(x0: u32) -> u32;
+    safe fn sum_bits(x0: u32) -> u32;
+    safe fn count_bits(x0: u32) -> u32;
+    safe fn leading_zeroes(x0: u32) -> u32;
+    safe fn trailing_zeroes(x0: u32) -> u32;
+    safe fn project_pair(x0: u32, x1: u32, x2: u32, x3: u32);
+    safe fn select_pair(x0: u32);
+    safe fn project_routed(x0: u32, x1: u32, x2: u32);
+}
+
+pub fn expert_gate(block: u32, warp: u32, lane: u32, rows: u32) {
+    let mut routed = block;
+    if rows > 1 {
+        if block >= rows {
+            if block < rows + 256 {
+                let row = (block - rows) * 2 + warp;
+                let mut col = lane * 8;
+                while col < 2048 {
+                    let group = row * 16 + col / 128;
+                    let mut j = 0u32;
+                    while j < 8 {
+                        load_weights(j, row * 2048 + col + j);
+                        j = j + 1;
+                    }
+                    let mut t = 0u32;
+                    while t < rows {
+                        let mut sum = 0.0f32;
+                        let mut dg = 0.0f32;
+                        let mut du = 0.0f32;
+                        j = 0;
+                        while j < 8 {
+                            let a = read_component(t * 2048 + col + j);
+                            sum = sum + a;
+                            dg = fused_multiply_add(a, gate_weight(j), dg);
+                            du = fused_multiply_add(a, up_weight(j), du);
+                            j = j + 1;
+                        }
+                        add_gate(t, group, dg, sum);
+                        add_up(t, group, du, sum);
+                        t = t + 1;
+                    }
+                    col = col + 256;
+                }
+                let mut t = 0u32;
+                while t < rows {
+                    set_result(0, sum_float(gate(t)));
+                    set_result(1, sum_float(up(t)));
+                    store_one(t * 4609 + 4096 + row, lane);
+                    t = t + 1;
+                }
+                return;
+            }
+            routed = block - 256;
+        }
+    }
+    let token = routed % rows;
+    let input = token * 2048;
+    let output = token * 4609;
+    let mut b = routed / rows;
+    if b == 0 {
+        if warp == 0 {
+            project_gate(input, lane);
+            if lane == 0 { write_component(output + 4608, result(0)); }
+        }
+        return;
+    }
+    if rows > 1 { b = b + 128; }
+    if b <= 128 {
+        let row = (b - 1) * 4 + warp * 2;
+        project_shared(row, input, lane);
+        store_two(output + 4096 + row, lane);
+        return;
+    }
+    b = b - 129;
+    let slot = b / 128;
+    let col = (b % 128) * 4 + warp * 2;
+    let pos = token * 8 + slot;
+    let expert = route(pos);
+    if rows > 1 {
+        let mut bit = 0u32;
+        if lane < rows * 8 {
+            if route(lane) == expert { bit = 1u32 << lane; }
+        }
+        let matches = sum_bits(bit);
+        let lower = matches & ((1u32 << pos) - 1);
+        let second = count_bits(lower) & 1;
+        let rest = matches - lower - (1u32 << pos);
+        if (second | rest) > 0 {
+            let mut peer = 0u32;
+            if second > 0 { peer = 31 - leading_zeroes(lower); }
+            else { peer = trailing_zeroes(rest); }
+            let row = col + second;
+            project_pair(expert * 1024 + row, input, lane, (peer / 8) * 2048);
+            select_pair(0);
+            store_one(output + slot * 512 + row, lane);
+            select_pair(1);
+            store_one((peer / 8) * 4609 + (peer % 8) * 512 + row, lane);
+            return;
+        }
+    }
+    project_routed(expert * 1024 + col, input, lane);
+    store_two(output + slot * 512 + col, lane);
+}

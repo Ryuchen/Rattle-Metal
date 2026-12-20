@@ -21,6 +21,12 @@ and indexed_attention.h from Gabbro (Apache-2.0). The GDN update follows
 the eight-row solve and FP32 reduction order in MLX gated_delta_update.h.
 Source: https://github.com/Ryuchen/Gabbro/tree/6e79231429bada2fa0121d4031733f6a4e2eb3b2/src/gabbro/cpp
 
+kernels/decode/*.rt and compiler/fragments.py adapt affine_rows.h,
+metal_projection.h, metal_attention.h, metal.h, expert_gather.h and verify.h
+from Gabbro (Apache-2.0), including routing and expert projections adapted
+from oMLX and the local D30 kernels.
+Source: https://github.com/Ryuchen/Gabbro/tree/7ab947be835cd2ad4125cbb3b0996939b94186c3/src/gabbro/cpp
+
 oMLX
 Copyright 2025 oMLX contributors
 
@@ -60,7 +66,9 @@ and uses compiler/antt/src/facade.rt from the same Rattle revision.
 Copyright 2026 Anthropic PBC (Apache-2.0).
 
 compiler/specialize.py implements a subset of the layout rules in
-rattle/logic/semantics/language/src/Layout/Rules.antt for Darwin.
+rattle/logic/semantics/language/src/Layout/Rules.antt and adapts the enum
+layout and niche selection algorithms from
+rattle/compiler/backend/abi/layout/src/third_party/enum_layout for Darwin.
 Copyright (c) The Rust Project Contributors. Modified by Anthropic, 2026-12-14.
 Used under Apache-2.0. The upstream Rust notices are in rattle/third_party/rust.
 

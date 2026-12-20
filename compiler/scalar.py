@@ -209,8 +209,12 @@ def evaluate(path: list[str], arity: int, checked: bool, callee: str = "", kerne
             dst, value = args
             registers["v" + dst] = read(value)
         elif op == "field" and kernel:
-            dst, slot, field = args
-            if storage.get(slot) != "mask" or field not in ("0", "1"):
+            dst, slot, field, root = args
+            if (
+                kinds.get(slot) != root
+                or storage.get(slot) != "mask"
+                or field not in ("0", "1")
+            ):
                 raise ValueError("unexpected slice projection")
             registers["v" + dst] = "mask" if field == "0" else "length"
         elif op == "offset" and kernel:

@@ -1,0 +1,78 @@
+unsafe extern "Rattle" {
+    safe fn scan_local(x0: u32);
+    safe fn publish(x0: u32);
+    safe fn sync_group();
+    safe fn local_peak(x0: u32) -> f32;
+    safe fn fast_exp(x0: f32) -> f32;
+    safe fn max_float(x0: f32) -> f32;
+    safe fn sum_float(x0: f32) -> f32;
+    safe fn local_mass(x0: u32) -> f32;
+    safe fn lowest() -> f32;
+    safe fn larger(x0: f32, x1: f32) -> f32;
+    safe fn part_peak(x0: u32) -> f32;
+    safe fn fused_multiply_add(x0: f32, x1: f32, x2: f32) -> f32;
+    safe fn part_mass(x0: u32) -> f32;
+    safe fn partial_at(x0: u32) -> f32;
+    safe fn set_value(x0: u32, x1: f32);
+    safe fn read_value(x0: u32) -> f32;
+    safe fn write_cross(x0: u32, x1: f32);
+    safe fn read_cross(x0: u32) -> f32;
+    safe fn write_out(x0: u32, x1: f32);
+}
+
+pub fn gqa_finish(x: u32, y: u32, lane: u32, simd: u32, rows: u32, parts: u32, masked: u32) {
+    let row = x * rows + y;
+    let mut multiplier = 1.0f32;
+    let mut denom = 0.0f32;
+    if parts == 0 {
+        scan_local(row);
+        if lane == 0 { publish(simd); }
+        sync_group();
+        let peak = local_peak(lane);
+        multiplier = fast_exp(peak - max_float(peak));
+        denom = sum_float(local_mass(lane) * multiplier);
+    } else {
+        let base = row * parts;
+        let mut peak = lowest();
+        let mut i = lane;
+        while i < parts {
+            peak = larger(peak, part_peak(base + i));
+            i = i + 32;
+        }
+        peak = max_float(peak);
+        i = 0;
+        while i < parts {
+            let index = base + i + lane;
+            denom = fused_multiply_add(part_mass(index), fast_exp(part_peak(index) - peak), denom);
+            let block = base + i + simd;
+            let mut keep = 1u32;
+            if masked == 2 {
+                if part_mass(block) == 0.0f32 { keep = 0; }
+            }
+            if keep == 1 {
+                let scale = fast_exp(part_peak(block) - peak);
+                let mut j = 0;
+                while j < 8 {
+                    let v = partial_at(block * 256 + lane * 8 + j);
+                    set_value(j, fused_multiply_add(scale, v, read_value(j)));
+                    j = j + 1;
+                }
+            }
+            i = i + 32;
+        }
+        denom = sum_float(denom);
+    }
+    let mut i = 0;
+    while i < 8 {
+        write_cross(32 * lane + simd, read_value(i));
+        sync_group();
+        let value = sum_float(read_cross(32 * simd + lane) * multiplier);
+        if lane == 0 {
+            let index = row * 256 + simd * 8 + i;
+            if denom == 0.0f32 { write_out(index, value); }
+            else { write_out(index, value / denom); }
+        }
+        sync_group();
+        i = i + 1;
+    }
+}

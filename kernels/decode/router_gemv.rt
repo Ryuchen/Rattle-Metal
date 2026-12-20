@@ -1,0 +1,39 @@
+unsafe extern "Rattle" {
+    safe fn read_component(x0: u32) -> f32;
+    safe fn weight(x0: u32) -> f32;
+    safe fn set_sum(x0: u32, x1: f32);
+    safe fn fused_multiply_add(x0: f32, x1: f32, x2: f32) -> f32;
+    safe fn acc(x0: u32) -> f32;
+    safe fn shuffle(x0: f32, x1: u32) -> f32;
+    safe fn write_component(x0: u32, x1: f32);
+}
+
+pub fn router_gemv(xgroup: u32, ygroup: u32, lane: u32, simd: u32) {
+    let row = xgroup * 16 + simd * 4;
+    let mut k = lane * 4;
+    while k < 2048 {
+        let mut j = 0u32;
+        while j < 4 {
+            let a = read_component(ygroup * 2048 + k + j);
+            let mut r = 0u32;
+            while r < 4 {
+                let w = weight((row + r) * 2048 + k + j);
+                set_sum(r, fused_multiply_add(a, w, acc(r)));
+                r = r + 1;
+            }
+            j = j + 1;
+        }
+        k = k + 128;
+    }
+    let mut r = 0u32;
+    while r < 4 {
+        let mut value = acc(r);
+        let mut step = 16u32;
+        while step > 0 {
+            value = value + shuffle(value, step);
+            step = step / 2;
+        }
+        if lane == 0 { write_component(ygroup * 256 + row + r, value); }
+        r = r + 1;
+    }
+}

@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 MAX_SLOTS = 510
+# Encoding.Numbering assigns tuple arity n the nested ID nested(nested(0, 3), n).
+TUPLE_BASE = ((1 << 32) + 4) << 32
 WIDTH = {
     "bool": 1,
     "u8": 8,
@@ -56,28 +58,130 @@ class Impl:
     terms: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Gap:
+    offset: int
+    kind: str
+    first: int
+    count: int
+
+    def reserve(self, count):
+        modulus = 1 << WIDTH[self.kind]
+        end = self.first + self.count
+        low, high = end % modulus, (self.first - 1) % modulus
+        if count == 1 and (low, high) != (0, 1):
+
+            def distance(n):
+                n %= modulus
+                return min(n, modulus - n)
+
+            take_end = distance(end - 1) <= distance(self.first)
+        elif low > high:
+            take_end = False
+        elif low + high < modulus:
+            take_end = count <= low
+        else:
+            take_end = modulus < high + count
+        first = end - count if take_end else self.first
+        left = self.first if take_end else self.first + count
+        return first, replace(self, first=left, count=self.count - count)
+
+
+@dataclass(frozen=True)
+class Niche:
+    kind: str
+    host: int
+    guests: dict[int, int]
+
+
 @dataclass
 class Layout:
     size: int
     align: int
     leaves: list[tuple[int, str]]
-    fields: dict[str, tuple[str, slice]]
+    fields: dict[str, tuple[str, slice, int]]
     tags: tuple[int, ...] = ()
     counts: tuple[int, ...] = ()
     guards: dict[int, tuple[tuple[int, int], ...]] = field(default_factory=dict)
-    niches: dict[int, tuple[int, int, str]] = field(default_factory=dict)
-    may_have_niche: bool = False
+    niches: dict[int, Niche] = field(default_factory=dict)
+    gap: Gap | None = None
 
 
 def shape_of(kind, layouts):
+    if kind == "unit":
+        return Layout(0, 1, [(0, "unit")], {})
     if kind in SCALARS:
         width = max(1, WIDTH[kind] // 8)
-        return Layout(
-            width, width, [(0, kind)], {}, may_have_niche=kind in ("ptr", "bool")
-        )
+        gap = {"ptr": Gap(0, "ptr", 0, 1), "bool": Gap(0, "u8", 2, 254)}.get(kind)
+        return Layout(width, width, [(0, kind)], {}, gap=gap)
     if kind not in layouts:
         raise ValueError(f"unknown layout {kind}")
     return layouts[kind]
+
+
+def place(children, order, start):
+    offsets = [0] * len(order)
+    for i in order:
+        child = children[i]
+        start = (start + child.align - 1) & -child.align
+        offsets[i] = start
+        start += child.size
+    return offsets, start
+
+
+def best_gap(children, offsets, size):
+    gaps = [
+        replace(c.gap, offset=offset + c.gap.offset)
+        for c, offset in zip(children, offsets)
+        if c.gap and c.gap.count
+    ]
+    if not gaps:
+        return None
+    first = max(gaps, key=lambda g: (g.count, -g.offset))
+    last = max(gaps, key=lambda g: (g.count, g.offset))
+    if first.offset and size - first.offset - WIDTH[first.kind] // 8 < last.offset:
+        return last
+    return first
+
+
+def tag_gap(tag, tags):
+    modulus = 1 << WIDTH[tag]
+    used = sorted(tags)
+    gaps = [
+        ((b - a - 1) % modulus, (used[-1] - a - 1) % modulus, a)
+        for a, b in zip(used, used[1:] + used[:1])
+    ]
+    count, _, before = max(gaps)
+    return Gap(0, tag, (before + 1) % modulus, count)
+
+
+def hosted(cases, orders, align, plain_size, plain_gap):
+    sizes = []
+    for children, order in zip(cases, orders):
+        alignment = max((c.align for c in children), default=1)
+        offsets, end = place(children, order, 0)
+        sizes.append(((end + alignment - 1) & -alignment, alignment, offsets))
+    host = max(range(len(sizes)), key=lambda i: (sizes[i][0], i))
+    length, _, offsets = sizes[host]
+    size = (length + align - 1) & -align
+    gap = best_gap(cases[host], offsets, length)
+    guests = [i for i in range(len(cases)) if i != host]
+    count = guests[-1] - guests[0] + 1
+    if not gap or count > gap.count or size > plain_size:
+        return None
+    if size == plain_size and gap.count - count <= plain_gap.count:
+        return None
+    starts = [0] * len(cases)
+    for i in guests:
+        length, alignment, _ = sizes[i]
+        if length > gap.offset:
+            end = gap.offset + WIDTH[gap.kind] // 8
+            starts[i] = (end + alignment - 1) & -alignment
+            if starts[i] + length > size:
+                return None
+    first, left = gap.reserve(count)
+    encoded = {i: (first + i - guests[0]) % (1 << WIDTH[gap.kind]) for i in guests}
+    return size, starts, left, Niche(gap.kind, host, encoded)
 
 
 def layout(declaration, variants, layouts):
@@ -96,21 +200,11 @@ def layout(declaration, variants, layouts):
         orders.append(order or tuple(range(len(fields))))
     tag = declaration.tag
     niches = {}
-    if tag == "auto" and len(variants) == 2 and [] in variants:
-        empty = variants.index([])
-        payload = variants[1 - empty]
-        if payload in (["bool"], ["ptr"]):
-            if declaration.numbers:
-                raise ValueError("explicit discriminants on a niche")
-            tag = "u8"
-            niches[0] = (empty, 2, "u8") if payload == ["bool"] else (empty, 0, "ptr")
     children_by_case = [[shape_of(ty, layouts) for ty in case] for case in variants]
-    nested_niche = any(
-        child.may_have_niche for case in children_by_case for child in case
-    )
-    if tag == "auto" and len(variants) > 1:
-        if nested_niche:
-            raise ValueError("implicit niche layout")
+    automatic = tag == "auto" and len(variants) > 1
+    if automatic:
+        if declaration.numbers:
+            raise ValueError("explicit discriminants need a tag type")
         room = min(
             (
                 next(
@@ -130,7 +224,10 @@ def layout(declaration, variants, layouts):
     paths = {}
     guards = {}
     tags = ()
+    align = max([align] + [child.align for case in children_by_case for child in case])
+    starts = [0] * len(variants)
     size = 0
+    gap = None
     if tag != "auto":
         width = WIDTH[tag]
         if len(declaration.numbers) > len(variants):
@@ -142,20 +239,27 @@ def layout(declaration, variants, layouts):
         )
         if len(set(tags)) != len(tags):
             raise ValueError("duplicate enum discriminant")
-        size = width // 8
-        align = max(size, align)
-        leaves.append((0, tag))
+        starts = [width // 8] * len(variants)
+        plain_align = max(width // 8, align)
+        end = max(
+            place(case, order, starts[i])[1]
+            for i, (case, order) in enumerate(zip(children_by_case, orders))
+        )
+        size = (end + plain_align - 1) & -plain_align
+        gap = tag_gap(tag, tags)
+        plan = hosted(children_by_case, orders, align, size, gap) if automatic else None
+        if plan:
+            size, starts, gap, niches[0] = plan
+            leaves.append((gap.offset, tag))
+        else:
+            align = plain_align
+            leaves.append((0, tag))
     for variant, (fields, order) in enumerate(zip(variants, orders)):
-        end = WIDTH[tag] // 8 if tags and 0 not in niches else 0
         children = children_by_case[variant]
-        offsets = {}
-        for i in order:
-            child = children[i]
-            end = (end + child.align - 1) & -child.align
-            align = max(align, child.align)
-            offsets[i] = end
-            end += child.size
-        size = max(size, end)
+        offsets, end = place(children, order, starts[variant])
+        if not tags:
+            size = (end + align - 1) & -align
+            gap = best_gap(children, offsets, size)
         for i, child in enumerate(children):
             start = len(leaves)
             if start + len(child.leaves) > MAX_SLOTS:
@@ -168,11 +272,12 @@ def layout(declaration, variants, layouts):
                     guards[len(leaves)] = tests
                 leaves.append((offsets[i] + off, ty))
             name = f"{variant}:{i}" if variant else str(i)
-            paths[name] = fields[i], slice(start, len(leaves))
-            for sub, (ty, region) in child.fields.items():
+            paths[name] = fields[i], slice(start, len(leaves)), offsets[i]
+            for sub, (ty, region, offset) in child.fields.items():
                 paths[f"{name}.{sub}"] = (
                     ty,
                     slice(start + region.start, start + region.stop),
+                    offsets[i] + offset,
                 )
     return Layout(
         (size + align - 1) & -align,
@@ -183,7 +288,7 @@ def layout(declaration, variants, layouts):
         tuple(map(len, variants)),
         guards,
         niches,
-        bool(tags) or nested_niche,
+        gap,
     )
 
 
@@ -264,6 +369,11 @@ def specialize(
         else:
             declaration = structs.get(base[1:])
             if declaration is None:
+                if base == f"n{TUPLE_BASE + len(actual)}":
+                    declaration = Aggregate(
+                        len(actual), (), (actual,), 1, "auto", (), ()
+                    )
+                    layouts[concrete] = layout(declaration, [actual], layouts)
                 return concrete
             if len(actual) != declaration.arity:
                 raise ValueError("invalid struct arguments")
@@ -300,6 +410,12 @@ def specialize(
         locals_ = list(map(resolve, fn.locals))
         slots = {}
         storage = {}
+        addressed = {step[2] for step in fn.steps if step[0] == "field_address"}
+        addressed.update(
+            step[2][1:]
+            for step in fn.steps
+            if step[0] == "address" and step[2].startswith("v")
+        )
         steps = []
 
         def split(index, kind):
@@ -418,15 +534,15 @@ def specialize(
                         shape.leaves[0][1] + "_" + str(at(shape.tags, variant))
                     )
                 for i, value in enumerate(inputs):
-                    ty, region = project(kind, f"{variant}:{i}")
+                    ty, region, _ = project(kind, f"{variant}:{i}")
                     flattened[region] = values(value, ty)
                 assign(dst, kind, flattened)
             elif op in ("variant", "variant_at"):
                 dst, index, *extra = parts
                 if op == "variant_at":
-                    if index not in storage or storage[index][0] != resolve(extra[0]):
+                    kind = resolve(extra[0])
+                    if index in storage and storage[index][0] != kind:
                         raise ValueError("invalid enum storage")
-                    kind, fields = storage[index]
                 else:
                     if not index.startswith("v"):
                         raise ValueError("invalid enum operand")
@@ -438,10 +554,33 @@ def specialize(
                     steps.append(("set", dst, "u32_0"))
                     continue
                 if op == "variant_at":
-                    addr, ty = fields[0]
                     local = str(len(locals_))
+                    if index in storage and storage[index][1] is not None:
+                        addr, ty = storage[index][1][0]
+                        steps.append(("load", local, addr, ty))
+                    else:
+                        offset, ty = shape.leaves[0]
+                        niche = shape.niches.get(0)
+                        if niche:
+                            ty = niche.kind
+                        steps.append(("load", local, index, ty, str(offset)))
+                        if niche:
+                            locals_.append(ty)
+                            mapping = tuple(
+                                f"{guest}_{bits}"
+                                for guest, bits in niche.guests.items()
+                            )
+                            steps.append(
+                                (
+                                    "decode_niche",
+                                    dst,
+                                    "v" + local,
+                                    str(niche.host),
+                                    *mapping,
+                                )
+                            )
+                            continue
                     locals_.append(ty)
-                    steps.append(("load", local, addr, ty))
                     value = "v" + local
                 else:
                     value = values(index, kind)[0]
@@ -451,11 +590,17 @@ def specialize(
                 if not value.startswith("v"):
                     raise ValueError("expected aggregate local")
                 kind = at(locals_, value[1:])
-                ty, region = project(kind, index)
+                ty, region, _ = project(kind, index)
                 assign(dst, ty, values(value, kind)[region])
             elif op == "alloc":
                 ptr, kind = parts
                 kind = resolve(kind)
+                if ptr in addressed:
+                    if ptr in storage or at(fn.locals, ptr) != "ptr":
+                        raise ValueError("invalid addressable storage")
+                    steps.append(("frame", ptr, str(shape_of(kind, layouts).size)))
+                    storage[ptr] = kind, None
+                    continue
                 if kind not in layouts:
                     steps.append(("alloc", ptr, kind))
                     continue
@@ -470,31 +615,32 @@ def specialize(
                 storage[ptr] = kind, fields
             elif op == "free" and parts[0] in storage:
                 _, fields = storage.pop(parts[0])
-                steps.extend(("free", addr) for addr, _ in fields)
-            elif op in ("store", "load", "field", "store_field"):
+                if fields is not None:
+                    steps.extend(("free", addr) for addr, _ in fields)
+            elif op in ("store", "load", "field", "store_field", "field_address"):
                 store = op in ("store", "store_field")
                 value = parts.pop() if store else parts.pop(0)
                 ptr = parts.pop(0)
                 if op in ("store", "load"):
-                    kind = resolve(parts[0])
-                    if ptr not in storage:
-                        steps.append(
-                            ("store", ptr, kind, value)
-                            if store
-                            else ("load", value, ptr, kind)
-                        )
-                        continue
-                    expected, fields = storage[ptr]
-                    if kind != expected:
-                        raise ValueError("invalid aggregate access")
+                    expected = kind = resolve(parts[0])
+                    region, offset = slice(None), 0
                 else:
-                    if ptr not in storage:
-                        raise ValueError("unknown struct address")
-                    expected, fields = storage[ptr]
-                    if len(parts) > 1 and resolve(parts[1]) != expected:
-                        raise ValueError("field access type mismatch")
-                    kind, region = project(expected, parts[0])
-                    fields = fields[region]
+                    path, root = parts
+                    expected = resolve(root)
+                    kind, region, offset = project(expected, path)
+                actual, fields = storage.get(ptr, (expected, None))
+                if actual != expected:
+                    raise ValueError("invalid aggregate access")
+                if fields is None:
+                    extra = (str(offset),) if offset else ()
+                    if op == "field_address":
+                        steps.append(("address", value, "v" + ptr, *extra))
+                    elif store:
+                        steps.append(("store", ptr, kind, value, *extra))
+                    else:
+                        steps.append(("load", value, ptr, kind, *extra))
+                    continue
+                fields = fields[region]
                 regs = values(value, kind) if store else split(value, kind)
                 for reg, (addr, ty) in zip(regs, fields):
                     steps.append(

@@ -17,6 +17,7 @@ for src in layers/*.rt kernels/tiles/*.rt kernels/gate_heads.rt kernels/gdn_acti
             ;;
     esac
 done
+python3 -B compiler/fragments.py "$mir" > "$out/decode.h"
 xcrun clang++ -std=c++20 -arch arm64 -Wall -Wextra -Werror tests/layers.cpp "$out/layer.o" "$out/gdn.o" "$out/attention.o" \
     "$out/layout.o" "$out/stack.o" "$out/restore.o" -o "$out/dispatch"
 "$out/dispatch"

@@ -85,10 +85,22 @@ abbrev terms_of : List Mir.Term → String
 terms_of [] = ""
 terms_of (t ∷ rest) = " " ++ term t ++ terms_of rest
 
+abbrev member : ℕ → ℕ → String
+member zero index = num index
+member variant index = num variant ++ ":" ++ num index
+
+abbrev base_type : Mir.Place → String
+base_type (Mir.deref _ t) = ty t
+base_type (Mir.field_of parent _ _) = base_type parent
+base_type _ = "unsupported"
+
 abbrev projection : Mir.Place → String
 projection (Mir.deref (Mir.copy p) _) = num p ++ " "
-projection (Mir.field_of parent zero index) = projection parent ++ num index ++ "."
-projection _ = "unsupported-place"
+projection (Mir.field_of parent v index) = projection parent ++ member v index ++ "."
+projection _ = "unsupported-place "
+
+abbrev field_path : Mir.Place → ℕ → ℕ → String
+field_path parent v index = projection parent ++ member v index ++ " " ++ base_type parent
 
 mod _ (terms : List Mir.Term) where
   abbrev array_length : ℕ → String
@@ -108,12 +120,10 @@ mod _ (terms : List Mir.Term) where
   abbrev assign : ℕ → Mir.Rvalue → String
   assign i (Mir.address_of (Mir.deref p (Mir.generic t))) =
       ";view " ++ num i ++ operand p ++ " " ++ array_length t
-  assign i (Mir.load (Mir.field_of (Mir.deref (Mir.copy p) (Mir.generic _)) zero field)) =
-      ";field " ++ num i ++ " " ++ num p ++ " " ++ num field
-  assign i (Mir.load (Mir.field_of parent zero field)) =
-      ";field " ++ num i ++ " " ++ projection parent ++ num field
-  assign i (Mir.load (Mir.field_of (Mir.deref (Mir.copy p) t) v field)) =
-      ";field " ++ num i ++ " " ++ num p ++ " " ++ num v ++ ":" ++ num field ++ " " ++ ty t
+  assign i (Mir.load (Mir.field_of parent v field)) =
+      ";field " ++ num i ++ " " ++ field_path parent v field
+  assign i (Mir.address_of (Mir.field_of parent v field)) =
+      ";field_address " ++ num i ++ " " ++ field_path parent v field
   assign i (Mir.function_pointer (Mir.function f ts)) =
       ";fnptr " ++ num i ++ " " ++ num f ++ arguments ts
   assign i (Mir.table_pointer w) = ";table " ++ num i ++ " " ++ num w
@@ -216,10 +226,8 @@ mod _ (items : Items) (terms : List Mir.Term) where
           ++ arguments ts ++ operands xs ++ emit rest
     emit (Mir.seq (Mir.with_storage p t inner) rest) =
         ";alloc " ++ num p ++ " " ++ ty t ++ emit inner ++ ";free " ++ num p ++ emit rest
-    emit (Mir.seq (Mir.store (Mir.field_of (Mir.deref (Mir.copy p) t) zero field) x) rest) =
-        ";store_field " ++ num p ++ " " ++ num field ++ " " ++ ty t ++ operand x ++ emit rest
-    emit (Mir.seq (Mir.store (Mir.field_of parent zero field) x) rest) =
-        ";store_field " ++ projection parent ++ num field ++ operand x ++ emit rest
+    emit (Mir.seq (Mir.store (Mir.field_of parent v field) x) rest) =
+        ";store_field " ++ field_path parent v field ++ operand x ++ emit rest
     emit (Mir.seq (Mir.store (Mir.deref (Mir.copy p) t) x) rest) =
         ";store " ++ num p ++ " " ++ ty t ++ operand x ++ emit rest
     emit (Mir.seq (Mir.assign i value) rest) = assign terms i value ++ emit rest

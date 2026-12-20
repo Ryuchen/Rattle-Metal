@@ -70,7 +70,61 @@ pub fn point_or(p: MaybePoint, x: u32) -> u32 {
     match p { MaybePoint::Present(point) => from_point(point), MaybePoint::Missing => x }
 }
 
+#[repr(C)]
 pub struct BorrowedPair { pub first: u8, pub second: u32 }
 impl Copy for BorrowedPair {}
 pub fn borrow_pair(p: &BorrowedPair) -> BorrowedPair { *p }
 pub fn borrow_scalar(p: &u16) -> u16 { *p }
+
+pub fn borrow_col(span: &Span<u32>) -> &u32 { &span.point.col }
+pub fn replace_point(span: &mut Span<u32>, p: Point<u32>) -> u32 {
+    let old = span.point.col;
+    span.point = p;
+    old
+}
+
+pub enum Wrapped { Absent, Flag(MaybeFlag) }
+pub fn wrap(flag: MaybeFlag, present: bool) -> Wrapped {
+    if present { Wrapped::Flag(flag) } else { Wrapped::Absent }
+}
+pub fn unwrap(value: Wrapped) -> u32 {
+    match value {
+        Wrapped::Flag(x) => match x {
+            MaybeFlag::Present(flag) => if flag { 1 } else { 0 },
+            MaybeFlag::Absent => 2,
+        },
+        Wrapped::Absent => 3,
+    }
+}
+
+pub struct Tagged { pub key: u32, pub flag: bool }
+pub enum Mixed { Byte(u8), Data(Tagged), Empty }
+pub fn mixed(byte: bool, data: bool, key: u32) -> Mixed {
+    if byte { return Mixed::Byte(33); }
+    if data { return Mixed::Data(Tagged { key: key, flag: true }); }
+    Mixed::Empty
+}
+pub fn read_mixed(m: Mixed) -> u32 {
+    match m {
+        Mixed::Byte(value) => value as u32,
+        Mixed::Data(value) => value.key,
+        Mixed::Empty => 0,
+    }
+}
+
+pub fn local_col(row: u32, col: u32) -> u32 {
+    let mut p = Point { row: row, col: col };
+    let addr = &mut p.col;
+    *addr = row;
+    p.col
+}
+
+pub fn borrowed_tuple(pair: &(u8, u32)) -> u32 { pair.1 }
+
+pub fn read_borrowed(value: &Mixed) -> u32 {
+    match value {
+        Mixed::Byte(x) => *x as u32,
+        Mixed::Data(x) => x.key,
+        Mixed::Empty => 0,
+    }
+}

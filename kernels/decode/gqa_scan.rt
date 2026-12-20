@@ -1,0 +1,36 @@
+unsafe extern "Rattle" {
+    safe fn set_q(x0: u32, x1: f32);
+    safe fn query_at(x0: u32) -> f32;
+    safe fn select_head(x0: u32);
+    safe fn block_id(x0: u32, x1: u32) -> u32;
+    safe fn accumulate_row(x0: u32);
+    safe fn enabled(x0: u32) -> bool;
+}
+
+pub fn gqa_scan(row: u32, lane: u32, part: u32, stride: u32, start: u32, task: u32, rows: u32, length: u32, masked: u32) {
+    let token = row % rows;
+    let end = start + token + 1;
+    let mut i = 0;
+    while i < 8 {
+        set_q(i, query_at(row * 256 + lane * 8 + i) * 0.0625f32);
+        i = i + 1;
+    }
+    select_head(row / rows / 8);
+    if masked == 2 {
+        let base = token * (stride / 4 + 257) + stride / 4;
+        let first = (task / 256) & 1023;
+        i = 0;
+        while i < task / 262144 {
+            let t = block_id(base, first + i) * 4 + part % 4;
+            if t < end { accumulate_row(t); }
+            i = i + 1;
+        }
+        return;
+    }
+    let mut t = part;
+    while t < end {
+        if masked == 0 { accumulate_row(t); }
+        else if enabled(token * length + t) { accumulate_row(t); }
+        t = t + stride;
+    }
+}
