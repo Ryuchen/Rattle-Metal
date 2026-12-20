@@ -121,7 +121,7 @@ make offline
 - `make std-objects` 读取已经写完的连续批次，生成 `.build/library.o`，校验 Mach-O 导出符号，并在本机调用六个 core 函数。有多份缓存时用 `BODIES=.build/bodies/<摘要>` 选择。报告 `.build/library.json` 分列已编译入口、泛型模板、静态数据、含跳过项的批次和无法编译的函数及原因。命令成功只说明所列入口可生成机器码。
 - `make antt-host` 使用 Rust nightly-2026-08-15 和上游 Release 配置把 `compiler/antt-facade` 静态链接到 Darwin 程序。需要该版本的 rustup 工具链和 Cargo 依赖缓存，初次构建可能联网。[C 接口](runtime/antt.h) 接收缓存路径、AnTT 前置定义和求值表达式。表达式类型为 `Option (List ℕ)`，按上游约定计算字节。返回所需容量，缓冲区太小时不写入，失败返回 `SIZE_MAX`。测试用返回的两个字节调用原生 `block_col`。
 - 同一目标从固定版本的 `compiler/antt/src/facade.rt` 生成 `.build/antt-host/facade.h` 和 Rust 调用代码。C 调用方可使用全部 125 个函数及 16 个不透明类型的析构入口。`T *` 按值转移所有权，`T **` 借用句柄，借用时不能销毁对象。未转移的对象要调用对应的 `rattle_facade_drop_*` 一次。字符串须为合法 UTF-8，空切片也须使用非空指针。返回的视图依赖原对象，修改或释放前应复制所需内容。回归核对全部导出名，并实际运行公开函数名查询、接口导出、导入和求值。Darwin 使用 `rattle_facade_*` 名称。
-- `make formal-antt ANTT_SHIMS=/path/to/build/stage2/antt.shims` 从同一提交的 Linux 自举结果中读取正式符号，用 Rust 编译这份源码，核对 125 个带哈希的 Mach-O 符号。C 端通过生成的头文件直接调用正式函数，执行接口导出、导入和求值，再调用 ARM64 的 `block_col`。16 个析构函数由本机 Rust 代码提供。只传入自己构建或信任的文件。
+- `make formal-antt ANTT_SHIMS=/path/to/build/stage2/antt.shims` 从同一提交的 Linux 自举结果中读取正式符号，用 Rust 编译这份源码，核对 125 个函数和 16 个析构入口的签名及带哈希的 Mach-O 符号。C 端通过生成的头文件直接调用正式函数，执行接口导出、导入和求值，再调用 ARM64 的 `block_col`。正式析构入口读取句柄的地址，C 调用方仍传入要释放的句柄，头文件负责取址。只传入自己构建或信任的文件。
 
 [上游正式自举](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)以支持 AVX2 的 Linux x86-64 为基线，构建需要 32 GiB 内存。Mac 端现有的 [ARM64 后端](compiler/arm64.py) 是独立工具。仍需覆盖编译器自身用到的其余布局、泛型约束、标准库函数体和系统接口，再在 Darwin 上连续自举两轮。
 
