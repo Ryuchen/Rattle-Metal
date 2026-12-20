@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn lowest() -> f32;
+    safe fn neg_inf() -> f32;
+    safe fn score_at(x0: u32) -> f32;
+    safe fn set_value(x0: u32, x1: f32);
+    safe fn larger(x0: f32, x1: f32) -> f32;
+    safe fn max_float(x0: f32) -> f32;
+    safe fn save(x0: u32, x1: f32);
+    safe fn sync_group();
+    safe fn load_part(x0: u32) -> f32;
+    safe fn fast_exp(x0: f32) -> f32;
+    safe fn value_at(x0: u32) -> f32;
+    safe fn sum_float(x0: f32) -> f32;
+    safe fn put_prob(x0: u32, x1: f32);
+}
+
+pub fn prompt_prob(lane: u32, warp: u32, tid: u32, row: u32, length: u32, count: u32) {
+    let base = row * length + tid * 4;
+    let mut peak = lowest();
+    let mut i = 0u32;
+    while i < 4 {
+        let mut score = neg_inf();
+        if tid * 4 + i < length { score = score_at(base + i); }
+        set_value(i, score);
+        peak = larger(peak, score);
+        i = i + 1;
+    }
+    peak = max_float(peak);
+    if lane == 0 { save(warp, peak); }
+    sync_group();
+    let mut part = lowest();
+    if lane < count { part = load_part(lane); }
+    peak = max_float(part);
+    let mut mass = 0.0f32;
+    i = 0;
+    while i < 4 {
+        let v = fast_exp(value_at(i) - peak);
+        set_value(i, v);
+        mass = mass + v;
+        i = i + 1;
+    }
+    mass = sum_float(mass);
+    sync_group();
+    if lane == 0 { save(warp, mass); }
+    sync_group();
+    part = 0.0f32;
+    if lane < count { part = load_part(lane); }
+    let scale = 1.0f32 / sum_float(part);
+    i = 0;
+    while i < 4 {
+        if tid * 4 + i < length { put_prob(base + i, value_at(i) * scale); }
+        i = i + 1;
+    }
+}

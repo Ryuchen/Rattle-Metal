@@ -101,9 +101,9 @@ def reference(ir: str) -> list[Function]:
     return specialize(*declarations(ir))
 
 
-def assembly(fn: Function, signatures: dict) -> str:
-    if len(fn.params) > 8 or any(
-        ty not in SCALARS and i not in fn.aggregates for i, ty in enumerate(fn.params)
+def assembly(fn: Function, signatures: dict, statics=()) -> str:
+    if any(
+        ty not in WIDTH and i not in fn.aggregates for i, ty in enumerate(fn.params)
     ):
         raise ValueError(f"unsupported Darwin ABI for {fn.name}")
     slots = {}
@@ -199,6 +199,12 @@ def assembly(fn: Function, signatures: dict) -> str:
         kind, target = blocks[-1 - depth]
         branch(target if kind == "block" else None, conditional)
         return target
+
+    def trait_words(trait):
+        high, low = divmod(int(trait), 1 << 64)
+        if not 0 <= high < 1 << 64:
+            raise ValueError("trait ID exceeds 128 bits")
+        return low, high
 
     def memory(kind, position, offset, outgoing):
         instruction = "str" if outgoing else "ldr"
@@ -296,22 +302,34 @@ def assembly(fn: Function, signatures: dict) -> str:
                 put(local, logical)
         return position + words
 
+    buffers = {}
+    buffer_size = 0
+
     def buffer_address(reg, size, owner=None):
+        nonlocal buffer_size
         key = ("buffer", reg, size, owner)
-        if key not in slots:
-            if len(slots) % 2:
-                slot(("padding", key))
-            for word in range((size + 7) // 8):
-                slot(key if word == 0 else (key, word))
-        emit(f"add x{reg}, sp, #{slots[key] * 8}")
+        if key not in buffers:
+            buffer_size += (size + 15) & -16
+            buffers[key] = buffer_size
+        pages, offset = divmod(buffers[key], 4096)
+        if pages > 3:
+            raise ValueError("ARM64 frame too large")
+        emit(f"sub x{reg}, x29, #{offset}")
+        if pages:
+            emit(f"sub x{reg}, x{reg}, #{pages}, lsl #12")
 
     def arguments(params, operands=None):
         position = 0
         for i, kind in enumerate(params):
-            if position >= 8:
-                raise ValueError("stack parameters are not supported")
             value = operands[i] if operands is not None else f"v{i}"
-            if kind in SCALARS:
+            if kind == "unit":
+                if operands is None:
+                    put(str(i), kind)
+                else:
+                    get(value, 9, kind)
+            elif kind in SCALARS:
+                if position >= 8:
+                    raise ValueError("stack parameters are not supported")
                 if operands is None:
                     put(str(i), kind, position)
                 else:
@@ -382,6 +400,37 @@ def assembly(fn: Function, signatures: dict) -> str:
             storage[ptr] = (kind, f"slot{pc}")
         elif op == "free":
             del storage[args[0]]
+        elif op == "static":
+            dst, ident = args
+            if ident not in statics:
+                raise ValueError(f"missing static {ident}")
+            symbol = "L_rattle_static_" + ident
+            emit(f"adrp x9, {symbol}@PAGE")
+            emit(f"add x9, x9, {symbol}@PAGEOFF")
+            put_pointer(dst, "ptr", 9)
+        elif op == "further":
+            dst, base, index, stride = args
+            source = load_address(base, ())
+            if get(index, 9) not in ("usize", "isize"):
+                raise ValueError("expected a pointer-sized index")
+            get("usize_" + stride, 10)
+            emit("madd x0, x9, x10, x0")
+            put_pointer(dst, source, 0)
+        elif op in ("fill_bytes", "load_bytes", "store_bytes"):
+            local, value, size = args
+            if op == "store_bytes":
+                load_address(value, ())
+                get("v" + local, 1, "ptr")
+            else:
+                buffer_address(0, int(size), ("local", local))
+                if op == "fill_bytes":
+                    get(value, 1, "u8")
+                elif get(value, 1) not in POINTERS:
+                    raise ValueError("expected a byte array address")
+            get("usize_" + size, 2)
+            emit("bl _memset" if op == "fill_bytes" else "bl _memmove")
+            if op != "store_bytes":
+                put(local, "ptr", 0)
         elif op == "frame":
             dst, size = args
             buffer_address(0, max(1, int(size)), pc)
@@ -534,7 +583,8 @@ def assembly(fn: Function, signatures: dict) -> str:
             emit(".section __DATA_CONST,__const")
             emit(".p2align 3")
             lines.append(label + ":")
-            emit(f".quad {int(trait)}, {len(entries)}")
+            low, high = trait_words(trait)
+            emit(f".quad {low}, {high}, {len(entries)}")
             for entry in entries:
                 if entry not in signatures:
                     raise ValueError("missing table entry")
@@ -548,15 +598,17 @@ def assembly(fn: Function, signatures: dict) -> str:
             get(pointer, 16, "ptr")
             if op == "dispatch":
                 trait, index, *operands = operands
-                if not index.isdecimal() or int(index) > 4093:
+                if not index.isdecimal() or int(index) > 4092:
                     raise ValueError("unsupported dynamic method index or parameters")
                 emit("ldp x9, x10, [x16]")
-                get("usize_" + trait, 11)
-                emit("cmp x9, x11")
-                emit("b.ne " + trap)
+                for reg, word in enumerate(trait_words(trait), 9):
+                    get(f"usize_{word}", 11)
+                    emit(f"cmp x{reg}, x11")
+                    emit("b.ne " + trap)
+                emit("ldr x10, [x16, #16]")
                 emit(f"cmp x10, #{index}")
                 emit("b.ls " + trap)
-                emit(f"ldr x16, [x16, #{16 + 8 * int(index)}]")
+                emit(f"ldr x16, [x16, #{24 + 8 * int(index)}]")
             for i, value in enumerate(operands):
                 if i >= 8:
                     raise ValueError("invalid indirect arity")
@@ -574,7 +626,7 @@ def assembly(fn: Function, signatures: dict) -> str:
             if name not in signatures:
                 raise ValueError(f"unresolved ARM64 call: {name}")
             params, result = signatures[name]
-            if len(params) != len(operands) or len(params) > 8:
+            if len(params) != len(operands):
                 raise ValueError("invalid call arity")
             arguments(params, operands)
             aggregate = result not in SCALARS | {"unit"}
@@ -689,7 +741,10 @@ def assembly(fn: Function, signatures: dict) -> str:
         or not any(s[0] == "return" for s in fn.steps)
     ):
         raise ValueError("incomplete function")
-    frame = (len(slots) * 8 + 15) & ~15
+    frame = buffer_size + ((len(slots) * 8 + 15) & ~15)
+    if frame > 16384:
+        raise ValueError("ARM64 frame too large")
+    pages, remainder = divmod(frame, 4096)
     symbol = "_rattle_" + fn.name
     return "\n".join(
         [
@@ -699,12 +754,13 @@ def assembly(fn: Function, signatures: dict) -> str:
             symbol + ":",
             "    stp x29, x30, [sp, #-16]!",
             "    mov x29, sp",
-            f"    sub sp, sp, #{frame}",
+            *([f"    sub sp, sp, #{pages}, lsl #12"] if pages else []),
+            f"    sub sp, sp, #{remainder}",
             *lines,
             trap + ":",
             "    brk #1",
             f"L_{fn.name}_return:",
-            f"    add sp, sp, #{frame}",
+            "    mov sp, x29",
             "    ldp x29, x30, [sp], #16",
             "    ret",
             "",

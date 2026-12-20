@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from library import compile_items
-from packed import checksum
+from packed import Reader, checksum
 
 # Hand-encoded probe::block_col with the pinned compiler's file and MIR layouts.
 HEADER = b"rattle 178810e5606b0129 mir\n" + bytes.fromhex(
@@ -42,12 +42,29 @@ def item(ident, name, data):
 
 
 class Native(unittest.TestCase):
+    def test_packed_array_terms(self):
+        reader = Reader(b"\x05" + ident(17) + b"\x06\x02\x03")
+        self.assertEqual((reader.term(), reader.term()), ("c17", "a2_3"))
+        reader.done()
+
     def test_library_generic_layouts(self):
         ir = (
             "|type 1 1/1 auto/g0"
             "|fn 2 _102 usize 1//usize;size 0 g0;return v0"
             "|fn 3 _97 usize 0 u32 n1_0//usize;call 0 2_1;return v0"
             "|fn 4 _98 usize 0 u64 n1_0//usize;call 0 2_1;return v0"
+            "|fn 5 _103 usize 2 a0_1/unit usize/usize usize;size 2 g2;advance 3 v2 v1;return v3"
+            "|fn 6 _99 usize 0 u16 c8192//usize;call 0 5_0_1 unit_0 usize_3;return v0"
+            "|fn 7 _100 usize 0 u64 c0 a0_1//usize;align 0 g2;return v0"
+            "|static 10 bytes 3 0 255 97"
+            "|fn 11 _104 u8 0 u8 c1024 a0_1//ptr ptr u8 g2 ptr g2 ptr ptr usize u8;"
+            "static 0 10;further 1 v0 usize_1 u8;load 2 1 u8;fill 3 g2 v2;"
+            "alloc 4 g2;store 4 g2 v3;load 5 4 g2;free 4;alloc 6 g2;store 6 g2 v5;"
+            "const 8 1;further 7 v6 v8 u8;further 7 v7 isize_18446744073709551615 u8;"
+            "load 9 7 u8;free 6;return v9"
+            "|impl 8 18446744099479355398 0// 3"
+            "|fn 9 _101 usize 0 w8//ptr usize;table 0 0;"
+            "dispatch 1 v0 18446744099479355398 0;return v1"
         )
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
@@ -59,14 +76,15 @@ class Native(unittest.TestCase):
             main = work / "main.c"
             main.write_text(
                 "#include <stdio.h>\n"
-                "extern size_t rattle_a(void), rattle_b(void);\n"
-                'int main(void) { printf("%zu %zu", rattle_a(), rattle_b()); }'
+                "extern unsigned char rattle_h(void);\n"
+                "extern size_t rattle_a(void), rattle_b(void), rattle_c(void), rattle_d(void), rattle_e(void);\n"
+                'int main(void) { printf("%zu %zu %zu %zu %zu", rattle_a(), rattle_b(), rattle_c(), rattle_d(), rattle_e()); return rattle_h() == 255 ? 0 : 1; }'
             )
             exe = work / "check"
             subprocess.run(
                 ["xcrun", "clang", main, output / "library.o", "-o", exe], check=True
             )
-            self.assertEqual(subprocess.check_output([exe]), b"4 8")
+            self.assertEqual(subprocess.check_output([exe]), b"4 8 16387 8 4")
 
     def test_packed(self):
         with tempfile.TemporaryDirectory() as tmp:

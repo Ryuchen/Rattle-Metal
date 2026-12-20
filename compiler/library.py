@@ -1,13 +1,14 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 from arm64 import assembly, declarations
-from specialize import specialize
+from specialize import TUPLE_BASE, specialize
 from stage0 import ROOT, evaluate_module, prepare
 
 # Global allocator declarations in the pinned bootstrap's global crate.
@@ -66,9 +67,32 @@ value = definitions (no_items (record {max_type_depth = 128})
         yield path, export(work, path, cache)
 
 
-def compile_items(sources, work, output, compiler=None):
+def builtin_definitions(work, traits, sections):
+    sizes = set()
+    for section in sections:
+        for ident in re.findall(r"\b[nw](\d{20,})", section.partition(";")[0]):
+            value = int(ident)
+            while value >= 1 << 32:
+                if TUPLE_BASE >> 32 <= value >> 32 <= (TUPLE_BASE >> 32) + 2:
+                    sizes.add(value % (1 << 32))
+                value = (value >> 32) - 1
+    src = work / "src"
+    (src / "Lib.antt").write_text("pub mod Traits\npub mod Builtins\n")
+    counts = " ∷ ".join([*map(str, sorted(sizes)), "[]"])
+    (src / "Traits.antt").write_text(
+        "from RattleReference.Prelude use List, ℕ, [], ◌∷◌\n"
+        f"abbrev pub traits : List (List ℕ × ℕ)\ntraits = {traits.read_text()}\n"
+        f"abbrev pub sizes : List ℕ\nsizes = {counts}\n"
+    )
+    module = src / "Builtins.antt"
+    shutil.copyfile(ROOT / "compiler/Builtins.antt", module)
+    return json.loads(evaluate_module(module, "value"))
+
+
+def compile_items(sources, work, output, compiler=None, traits=None):
     roots = set()
     sections = []
+    statics = {}
     report = {
         "sources": [],
         "skipped": [],
@@ -83,11 +107,27 @@ def compile_items(sources, work, output, compiler=None):
             report["skipped"].append(source.name)
         for section in ir.split("|")[1:]:
             if section.startswith(("static ", "thread ")):
-                report["data"].append(section)
+                label, marker, contents = section.partition(" bytes ")
+                report["data"].append(label)
+                if marker and not contents.endswith(" unsupported"):
+                    ident = label.split()[1]
+                    length, *values = contents.split()
+                    if (
+                        not ident.isdecimal()
+                        or ident in statics
+                        or int(length) != len(values)
+                    ):
+                        raise ValueError(f"invalid static {ident}")
+                    statics[ident] = bytes(map(int, values))
             else:
-                if compiler and source.parent == compiler and section.startswith("fn "):
+                if (not compiler or source.parent == compiler) and section.startswith(
+                    "fn "
+                ):
                     roots.add(section.split(" ", 2)[1])
                 sections.append("|" + section)
+    if traits:
+        definitions = builtin_definitions(work, traits, sections)
+        sections.extend("|" + part for part in definitions.split("|")[1:])
     functions, structs, impls = declarations("".join(sections))
     if len(functions) != sum(section.startswith("|fn ") for section in sections):
         raise ValueError("duplicate library function IDs")
@@ -104,15 +144,21 @@ def compile_items(sources, work, output, compiler=None):
                 fn.steps[i] = ("apply", dst, ident, *args)
     units = {}
     type_ids = {}
+    failures = {}
     for ident, fn in functions.items():
-        if compiler and ident not in roots:
+        if ident not in roots:
             continue
         if fn.arity:
             report["templates"].append(ident)
             continue
         try:
             group = specialize(
-                functions, structs, impls, roots=(ident,), type_ids=type_ids
+                functions,
+                structs,
+                impls,
+                roots=(ident,),
+                type_ids=type_ids,
+                failures=failures,
             )
             signatures = {f.name: (f.params, f.result) for f in group}
             for f in group:
@@ -132,7 +178,7 @@ def compile_items(sources, work, output, compiler=None):
                             raise ValueError("unexpected allocator result layout")
                         result = f.locals[int(dst)]
                     signatures[name] = imports[name], result
-            code = {f.name: assembly(f, signatures) for f in group}
+            code = {f.name: assembly(f, signatures, statics) for f in group}
         except ValueError as error:
             report["unsupported"][ident] = str(error)
             continue
@@ -143,10 +189,15 @@ def compile_items(sources, work, output, compiler=None):
         report["compiled"][ident] = fn.name
     if not units:
         raise ValueError("no compilable library functions")
+    data = [".section __TEXT,__const"]
+    for ident, content in statics.items():
+        data.append(f"L_rattle_static_{ident}:")
+        data.append(".byte " + (",".join(map(str, content)) or "0"))
+    report["byte_statics"] = list(statics)
     out = work / "library.o"
     subprocess.run(
         ["xcrun", "clang", "-arch", "arm64", "-x", "assembler", "-c", "-", "-o", out],
-        input="\n".join(units.values()),
+        input="\n".join([*units.values(), *data, ""]),
         text=True,
         check=True,
     )
@@ -178,7 +229,9 @@ def main():
         output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
         work = Path(tmp)
-        compile_items(batches(folder, work, compiler), work, output, compiler)
+        compile_items(
+            batches(folder, work, compiler), work, output, compiler, folder / "traits"
+        )
 
 
 if __name__ == "__main__":

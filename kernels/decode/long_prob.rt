@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn lowest() -> f32;
+    safe fn neg_inf() -> f32;
+    safe fn score_at(x0: u32) -> f32;
+    safe fn set_value(x0: u32, x1: f32);
+    safe fn larger(x0: f32, x1: f32) -> f32;
+    safe fn fast_exp(x0: f32) -> f32;
+    safe fn value_at(x0: u32) -> f32;
+    safe fn max_float(x0: f32) -> f32;
+    safe fn sum_float(x0: f32) -> f32;
+    safe fn save(x0: u32, x1: f32, x2: f32);
+    safe fn sync_group();
+    safe fn peak_at(x0: u32) -> f32;
+    safe fn mass_at(x0: u32) -> f32;
+    safe fn put_prob(x0: u32, x1: f32);
+}
+
+pub fn long_prob(lane: u32, warp: u32, tid: u32, row: u32, length: u32) {
+    let base = row * length;
+    let mut peak = lowest();
+    let mut mass = 0.0f32;
+    let mut i = tid * 4;
+    while i < length {
+        let mut next = peak;
+        let mut j = 0u32;
+        while j < 4 {
+            let mut score = neg_inf();
+            if i + j < length { score = score_at(base + i + j); }
+            set_value(j, score);
+            next = larger(next, score);
+            j = j + 1;
+        }
+        mass = mass * fast_exp(peak - next);
+        j = 0;
+        while j < 4 {
+            mass = mass + fast_exp(value_at(j) - next);
+            j = j + 1;
+        }
+        peak = next;
+        i = i + 4096;
+    }
+    let top = max_float(peak);
+    let sum = sum_float(mass * fast_exp(peak - top));
+    if lane == 0 { save(warp, top, sum); }
+    sync_group();
+    peak = max_float(peak_at(lane));
+    let scale = 1.0f32 / sum_float(mass_at(lane) * fast_exp(peak_at(lane) - peak));
+    i = tid * 4;
+    while i < length {
+        let mut j = 0u32;
+        while j < 4 {
+            if i + j < length {
+                let at = base + i + j;
+                put_prob(at, fast_exp(score_at(at) - peak) * scale);
+            }
+            j = j + 1;
+        }
+        i = i + 4096;
+    }
+}

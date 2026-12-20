@@ -1,0 +1,14 @@
+unsafe extern "Rattle" {
+    safe fn route_one() -> u32;
+    safe fn route_tiles(parts: u32) -> u32;
+    safe fn route_prompt(x: u32, y: u32, threads: u32) -> u32;
+}
+
+pub fn router_layout(rows: u32) -> u32 {
+    if rows == 1 { return route_one(); }
+    if rows <= 32 { return route_prompt(32, (rows + 7) / 8, 512); }
+    if rows <= 96 { return route_tiles(8); }
+    if rows <= 160 { return route_tiles(4); }
+    if rows <= 2048 { return route_tiles(2); }
+    route_tiles(1)
+}

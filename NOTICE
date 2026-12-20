@@ -25,6 +25,15 @@ layers/sample_token.rt, layers/confirm_token.rt, layers/generation_window.rt
 and layers/graph_slot.rt adapt decode.h and graph.h from Gabbro (Apache-2.0).
 Source: https://github.com/Ryuchen/Gabbro/tree/cae91787c7b21913c4a219319a651b905dc3289e/src/gabbro/cpp
 
+The prefill, proposal, draft chain, decode round, graph binding, fence,
+unpack, model pass, attention dispatch and router plans adapt Gabbro's
+decode.h, graph.h, model.h, metal_attention.h and verify.h. The additional
+Metal bodies and bindings adapt affine_rows.h, attention_ops.h, draft_projection.h,
+embedding.h, expert_gather.h, gdn.h, hc.h, hc_decode.h, ple.h, prompt_attention.h,
+prompt_gemm.h, qsa.h and split_attention.h (Apache-2.0), including the oMLX
+HC projection and affine operations.
+Source: https://github.com/Ryuchen/Gabbro/tree/dd1d82f7bd7ee0d18c15ca82b75d1697481e9450/src/gabbro/cpp
+
 kernels/tiles/*.rt and compiler/tiles.py adapt prompt_gemm.h, gdn_prompt.h
 and indexed_attention.h from Gabbro (Apache-2.0). The GDN update follows
 the eight-row solve and FP32 reduction order in MLX gated_delta_update.h.

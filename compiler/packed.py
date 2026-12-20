@@ -123,8 +123,10 @@ class Reader:
             self.count()
             self.sequence(Reader.count)
         elif tag == 5:
-            self.number(8)
-        elif tag in (6, 7):
+            return f"c{self.number(8)}"
+        elif tag == 6:
+            return f"a{self.count()}_{self.count()}"
+        elif tag == 7:
             self.count()
             self.count()
         else:
@@ -174,6 +176,10 @@ class Reader:
             return ("not", dst, self.operand(), kind)
         if tag == 27:
             intrinsic = self.number()
+            if intrinsic == 4:
+                kind = self.ty()
+                (value,) = self.sequence(Reader.operand)
+                return ("fill", dst, kind, value)
             signatures = {
                 9: ("ptr_offset", 2),
                 10: ("distance", 2),
@@ -210,6 +216,8 @@ class Reader:
             return ("variant_at", dst, ptr, kind)
         if tag in (16, 17):
             return ("size" if tag == 16 else "align", dst, self.ty())
+        if tag == 20:
+            return ("const", dst, str(self.count()))
         if tag == 22:
             self.empty("non-function pointer")
             return ("fnptr", dst, self.target(str(self.number(8))))

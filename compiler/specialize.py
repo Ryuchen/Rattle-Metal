@@ -100,13 +100,19 @@ class Niche:
 class Layout:
     size: int
     align: int
-    leaves: list[tuple[int, str]]
+    components: list[tuple[int, str]] | None
     fields: dict[str, tuple[str, slice, int]]
     tags: tuple[int, ...] = ()
     counts: tuple[int, ...] = ()
     guards: dict[int, tuple[tuple[int, int], ...]] = field(default_factory=dict)
     niches: dict[int, Niche] = field(default_factory=dict)
     gap: Gap | None = None
+
+    @property
+    def leaves(self):
+        if self.components is None:
+            raise ValueError("ARM64 frame too large")
+        return self.components
 
 
 def shape_of(kind, layouts):
@@ -188,6 +194,8 @@ def hosted(cases, orders, align, plain_size, plain_gap):
 
 def layout(declaration, variants, layouts):
     align = declaration.align
+    if not variants and declaration == Aggregate(0, (), (), 1, "auto", (), ()):
+        return Layout(0, 1, [], {})
     if (
         align not in (1, 2, 4, 8, 16)
         or not variants
@@ -223,6 +231,7 @@ def layout(declaration, variants, layouts):
     if tag not in ("auto", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"):
         raise ValueError("unsupported enum tag")
     leaves = []
+    oversized = False
     paths = {}
     guards = {}
     tags = ()
@@ -264,8 +273,11 @@ def layout(declaration, variants, layouts):
             gap = best_gap(children, offsets, size)
         for i, child in enumerate(children):
             start = len(leaves)
-            if start + len(child.leaves) > MAX_SLOTS:
-                raise ValueError("ARM64 frame too large")
+            name = f"{variant}:{i}" if variant else str(i)
+            if child.components is None or start + len(child.leaves) > MAX_SLOTS:
+                oversized = True
+                paths[name] = fields[i], slice(start, start), offsets[i]
+                continue
             niches.update((start + j, info) for j, info in child.niches.items())
             for j, (off, ty) in enumerate(child.leaves):
                 tests = ((0, tags[variant]),) if tags else ()
@@ -273,7 +285,6 @@ def layout(declaration, variants, layouts):
                 if tests:
                     guards[len(leaves)] = tests
                 leaves.append((offsets[i] + off, ty))
-            name = f"{variant}:{i}" if variant else str(i)
             paths[name] = fields[i], slice(start, len(leaves)), offsets[i]
             for sub, (ty, region, offset) in child.fields.items():
                 paths[f"{name}.{sub}"] = (
@@ -284,7 +295,7 @@ def layout(declaration, variants, layouts):
     return Layout(
         (size + align - 1) & -align,
         align,
-        leaves,
+        None if oversized else leaves,
         paths,
         tags,
         tuple(map(len, variants)),
@@ -307,6 +318,7 @@ def specialize(
     *,
     roots=None,
     type_ids=None,
+    failures=None,
 ) -> list[Function]:
     library = roots is not None
     instances = {}
@@ -315,24 +327,32 @@ def specialize(
     witnesses = {}
     if type_ids is None:
         type_ids = {}
+    arrays = {}
     instances_by_type = {}
     depths = {}
-    methods = {name.split("_")[0] for impl in impls.values() for name in impl.methods}
+    methods = (
+        set()
+        if library
+        else {name.split("_")[0] for impl in impls.values() for name in impl.methods}
+    )
 
     def schedule(ident, args):
         if ident not in functions:
             raise ValueError(f"unknown function {ident}")
         fn = functions[ident]
         if len(args) != fn.arity or any(
-            kind not in SCALARS and kind not in witnesses and kind not in layouts
+            kind not in WIDTH
+            and kind not in witnesses
+            and kind not in layouts
+            and not (kind.startswith("c") and kind[1:].isdecimal())
             for kind in args
         ):
             raise ValueError(f"unsupported type arguments for {fn.name}: {args}")
         key = ident, args
+        if failures is not None and key in failures:
+            raise ValueError(failures[key])
         if key not in instances:
-            name = fn.name + (
-                "__method" + ident if ident in methods and not library else ""
-            )
+            name = fn.name + ("__method" + ident if ident in methods else "")
             instances[key] = name + "".join("__" + kind for kind in args)
             pending.append(key)
         return instances[key]
@@ -349,9 +369,16 @@ def specialize(
             witness, index = term[1:].split("_")
             impl, bindings = witness_of(at(types, witness))
             return at(bindings, at(impl.parts, index))
-        if not term.startswith(("n", "w")):
+        if term.startswith("c") and term[1:].isdecimal():
+            if int(term[1:]) >= 1 << WIDTH["usize"]:
+                raise ValueError("constant exceeds usize")
             return term
-        base, *indices = term.split("_")
+        if term.startswith("a") and "_" in term:
+            base, indices = "array", term[1:].split("_")
+        elif term.startswith(("n", "w")):
+            base, *indices = term.split("_")
+        else:
+            return term
         actual = tuple(at(types, index) for index in indices)
         key = base, actual
         if key in instances_by_type:
@@ -364,7 +391,28 @@ def specialize(
         )
         instances_by_type[key] = concrete
         depths[concrete] = depth
-        if base.startswith("w"):
+        if base == "array":
+            element, count = actual
+            if not count.startswith("c") or not count[1:].isdecimal():
+                raise ValueError("expected a constant array length")
+            length = int(count[1:])
+            arrays[concrete] = element, length
+            child = shape_of(element, layouts)
+            size = length * child.size
+            if size >= 1 << (WIDTH["usize"] - 1):
+                raise ValueError("array size exceeds isize")
+            if length > MAX_SLOTS or (
+                length
+                and (child.components is None or length * len(child.leaves) > MAX_SLOTS)
+            ):
+                layouts[concrete] = Layout(size, child.align, None, {}, gap=child.gap)
+                return concrete
+            fields = (element,) * length
+            declaration = Aggregate(0, (), (fields,), child.align, "auto", (), ())
+            shape = layout(declaration, [fields], layouts)
+            shape.gap = child.gap if length else None
+            layouts[concrete] = shape
+        elif base.startswith("w"):
             if base not in impls or len(actual) != impls[base].arity:
                 raise ValueError("invalid implementation witness")
             witnesses[concrete] = impls[base], actual
@@ -451,8 +499,16 @@ def specialize(
             steps.extend(("set", out, value) for out, value in zip(outputs, operands))
 
         params = tuple(map(resolve, fn.params))
+        buffers = {}
         for i, ty in enumerate(locals_[: len(fn.locals)]):
-            if ty in layouts:
+            if (
+                ty in arrays
+                and arrays[ty][0] == "u8"
+                and layouts[ty].components is None
+            ):
+                buffers[str(i)] = str(len(locals_))
+                locals_.append("ptr")
+            elif ty in layouts:
                 split(str(i), ty)
 
         def generic_call(dst, target, bound, indices, operands):
@@ -518,6 +574,28 @@ def specialize(
                 target, *indices = callee.split("_")
                 name = schedule(target, tuple(at(types, i) for i in indices))
                 steps.append(("code", dst, name))
+            elif op == "const":
+                dst, index = parts
+                constant = at(types, index)
+                if not constant.startswith("c") or not constant[1:].isdecimal():
+                    raise ValueError("expected a constant argument")
+                steps.append(("set", dst, "usize_" + constant[1:]))
+            elif op == "fill":
+                dst, target, value = parts
+                kind = resolve(target)
+                if kind not in arrays or at(locals_, dst) != kind:
+                    raise ValueError("invalid array repetition")
+                element, length = arrays[kind]
+                if dst in buffers:
+                    steps.append(("fill_bytes", buffers[dst], value, str(length)))
+                elif length:
+                    assign(dst, kind, values(value, element) * length)
+                else:
+                    assign(dst, kind, [])
+            elif op in ("offset", "further"):
+                dst, base, index, *target = parts
+                size = shape_of(resolve(target[0]), layouts).size if target else 1
+                steps.append(("further", dst, base, index, str(size)))
             elif op in ("size", "align"):
                 dst, kind = parts
                 shape = shape_of(resolve(kind), layouts)
@@ -597,7 +675,9 @@ def specialize(
             elif op == "alloc":
                 ptr, kind = parts
                 kind = resolve(kind)
-                if ptr in addressed:
+                if ptr in addressed or (
+                    kind in arrays and layouts[kind].components is None
+                ):
                     if ptr in storage or at(fn.locals, ptr) != "ptr":
                         raise ValueError("invalid addressable storage")
                     steps.append(("frame", ptr, str(shape_of(kind, layouts).size)))
@@ -634,6 +714,19 @@ def specialize(
                 if actual != expected:
                     raise ValueError("invalid aggregate access")
                 if fields is None:
+                    local = value[1:] if store and value.startswith("v") else value
+                    if op in ("store", "load") and local in buffers:
+                        if at(locals_, local) != kind:
+                            raise ValueError("array storage type mismatch")
+                        steps.append(
+                            (
+                                op + "_bytes",
+                                buffers[local],
+                                "v" + ptr,
+                                str(layouts[kind].size),
+                            )
+                        )
+                        continue
                     extra = (str(offset),) if offset else ()
                     if op == "field_address":
                         steps.append(("address", value, "v" + ptr, *extra))
@@ -654,7 +747,16 @@ def specialize(
             elif op == "set" and parts[1].startswith("v"):
                 dst, value = parts
                 kind = at(locals_, value[1:])
-                if kind in POINTERS and at(locals_, dst) in POINTERS:
+                if dst in buffers and at(locals_, dst) == kind:
+                    steps.append(
+                        (
+                            "load_bytes",
+                            buffers[dst],
+                            "v" + buffers[value[1:]],
+                            str(layouts[kind].size),
+                        )
+                    )
+                elif kind in POINTERS and at(locals_, dst) in POINTERS:
                     steps.append(("set", dst, value))
                 else:
                     assign(dst, kind, values(value, kind))
@@ -682,5 +784,11 @@ def specialize(
 
     result = []
     while pending:
-        result.append(instance(pending.pop()))
+        key = pending.pop()
+        try:
+            result.append(instance(key))
+        except ValueError as error:
+            if failures is not None:
+                failures[key] = str(error)
+            raise
     return result

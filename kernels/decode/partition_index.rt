@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn zero_count(x0: u32);
+    safe fn zero_word(x0: u32);
+    safe fn sync_group();
+    safe fn block_id(x0: u32) -> u32;
+    safe fn merge_word(x0: u32, x1: u32);
+    safe fn ones(x0: u32) -> u32;
+    safe fn word_at(x0: u32) -> u32;
+    safe fn reserve(x0: u32, x1: u32) -> u32;
+    safe fn count_at(x0: u32) -> u32;
+    safe fn set_header(x0: u32, x1: u32);
+    safe fn set_id(x0: u32, x1: u32);
+    safe fn low_bit(x0: u32) -> u32;
+}
+
+pub fn partition_index(lane: u32, row: u32, start: u32, buckets: u32, words: u32) {
+    if lane < 4 { zero_count(lane); }
+    let end = start + row + 1;
+    let mut i = lane;
+    while i < buckets * words {
+        zero_word(i);
+        i = i + 256;
+    }
+    sync_group();
+    let mut limit = 512u32;
+    if end % 4 != 0 { limit = 513; }
+    i = lane;
+    while i < limit {
+        let mut block = end / 4;
+        if i < 512 { block = block_id(row * 512 + i); }
+        let rank = block / buckets;
+        merge_word((block % buckets) * words + rank / 32, 1u32 << (rank % 32));
+        i = i + 256;
+    }
+    sync_group();
+    let mut size = 0u32;
+    let mut queue = 0u32;
+    let mut slot = 0u32;
+    if lane < buckets {
+        i = lane * words;
+        while i < (lane + 1) * words {
+            size = size + ones(word_at(i));
+            i = i + 1;
+        }
+        if size * buckets <= 512 {
+            queue = 1;
+            if size == 0 { queue = 2; }
+        }
+        slot = reserve(queue, 1);
+    }
+    sync_group();
+    if lane < buckets {
+        i = 0;
+        while i < queue {
+            slot = slot + count_at(i);
+            i = i + 1;
+        }
+        let first = reserve(3, size);
+        let base = row * (buckets + 257);
+        set_header(base + slot, lane | (first << 8u32) | (size << 18u32));
+        let mut dst = (base + buckets) * 2 + first;
+        let mut w = 0u32;
+        while w < words {
+            let mut active = word_at(lane * words + w);
+            while active != 0 {
+                set_id(dst, lane + buckets * (32 * w + low_bit(active)));
+                dst = dst + 1;
+                active = active & (active - 1);
+            }
+            w = w + 1;
+        }
+    }
+}

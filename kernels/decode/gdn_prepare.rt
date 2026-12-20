@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn past(x0: u32) -> f32;
+    safe fn input_at(x0: u32) -> f32;
+    safe fn coefficient(x0: u32) -> f32;
+    safe fn activate_channel(x0: f32) -> f32;
+    safe fn hold_channel(x0: u32, x1: f32);
+    safe fn add_half(x0: f32, x1: f32) -> f32;
+    safe fn round_half(x0: f32) -> f32;
+    safe fn write_history(x0: u32, x1: f32);
+    safe fn inverse_root(x0: f32) -> f32;
+    safe fn sum_half(x0: f32) -> f32;
+    safe fn get_channel(x0: u32) -> f32;
+    safe fn write_q(x0: u32, x1: f32);
+    safe fn write_k(x0: u32, x1: f32);
+    safe fn write_v(x0: u32, x1: f32);
+}
+
+pub fn gdn_prepare(row: u32, head: u32, lane: u32, rows: u32) {
+    let column = head * 128 + lane * 4;
+    let mut squares = 0.0f32;
+    let mut i = 0;
+    while i < 4 {
+        let c = column + i;
+        let mut acc = 0.0f32;
+        let mut j = 0;
+        while j < 4 {
+            let t = row + j;
+            let mut x = 0.0f32;
+            if t < 3 { x = past(t * 8192 + c); }
+            else { x = input_at((t - 3) * 8192 + c); }
+            acc = acc + x * coefficient(c * 4 + j);
+            j = j + 1;
+        }
+        let v = activate_channel(acc);
+        hold_channel(i, v);
+        squares = add_half(squares, round_half(v * v));
+        if row == 0 {
+            let mut t = rows;
+            while t < 3 {
+                write_history((t - rows) * 8192 + c, past(t * 8192 + c));
+                t = t + 1;
+            }
+        }
+        if row + 3 >= rows { write_history((row + 3 - rows) * 8192 + c, input_at(row * 8192 + c)); }
+        i = i + 1;
+    }
+    i = 0;
+    if head < 32 {
+        let inv = round_half(inverse_root(add_half(sum_half(squares), 0.000001f32)));
+        while i < 4 {
+            let index = row * 2048 + column % 2048 + i;
+            let normalized = round_half(get_channel(i) * inv);
+            if head < 16 { write_q(index, normalized * round_half(0.08838834764831845f32)); }
+            else { write_k(index, normalized); }
+            i = i + 1;
+        }
+    } else {
+        while i < 4 {
+            write_v(row * 4096 + column - 4096 + i, get_channel(i));
+            i = i + 1;
+        }
+    }
+}

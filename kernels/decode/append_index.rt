@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn fused_multiply_add(a: f32, b: f32, c: f32) -> f32;
+    safe fn put_key(x0: u32, x1: f32);
+    safe fn past(x0: u32) -> f32;
+    safe fn input_at(x0: u32) -> f32;
+    safe fn round_half(x0: f32) -> f32;
+    safe fn hold(x0: u32, x1: f32);
+    safe fn sync_group();
+    safe fn pooled_at(x0: u32) -> f32;
+    safe fn keep(x0: u32, x1: f32);
+    safe fn inverse_root(x0: f32) -> f32;
+    safe fn sum_float(x0: f32) -> f32;
+    safe fn held(x0: u32) -> f32;
+    safe fn scale_at(x0: u32) -> f32;
+    safe fn as_float(x0: u32) -> f32;
+    safe fn frequency(x0: u32) -> f32;
+    safe fn cosine(x0: f32) -> f32;
+    safe fn sine(x0: f32) -> f32;
+}
+
+pub fn append_index(group: u32, col: u32, start: u32, count: u32, stride: u32, reuse: u32, capacity: u32, transform: u32) {
+    let first = start / 4;
+    let end = start + count;
+    let mut block = group;
+    if reuse != 0 { block = block + first; }
+    let dst = (8 + block) * 128 + col;
+    if block < first {
+        put_key(dst, past(dst));
+        return;
+    }
+    if block < end / 4 {
+        let mut total = 0.0f32;
+        let mut t = block * 4;
+        while t < block * 4 + 4 {
+            if t < start {
+                total = total + past((t % 8) * 128 + col);
+            } else {
+                total = total + input_at((t - start) * stride + col);
+            }
+            t = t + 1;
+        }
+        let mut mean = round_half(total * 0.25f32);
+        if transform != 0 {
+            hold(col, mean);
+            sync_group();
+            if col < 32 {
+                let mut sum = 0.0f32;
+                let mut i = 0u32;
+                while i < 4 {
+                    let x = pooled_at(4 * col + i);
+                    keep(i, x);
+                    sum = sum + x * x;
+                    i = i + 1;
+                }
+                let inv = inverse_root(sum_float(sum) / 128.0f32 + 0.000001f32);
+                i = 0;
+                while i < 4 {
+                    let at = 4 * col + i;
+                    hold(at, held(i) * inv * scale_at(at));
+                    i = i + 1;
+                }
+            }
+            sync_group();
+            mean = pooled_at(col);
+            if col < 64 {
+                let j = col % 32;
+                let angle = as_float(4 * block) * frequency(j);
+                let c = cosine(angle);
+                let s = sine(angle);
+                let left = pooled_at(j);
+                let right = pooled_at(j + 32);
+                if col < 32 { mean = fused_multiply_add(left, c, 0.0f32 - right * s); }
+                else { mean = fused_multiply_add(right, c, left * s); }
+            }
+        }
+        put_key(dst, mean);
+    } else {
+        if reuse == 0 { if block < capacity { put_key(dst, 0.0f32); } }
+    }
+    // The first block owns the tail ring and may reuse its input buffer.
+    if block == first {
+        let mut i = 0u32;
+        while i < 8 {
+            let t = end - 1 - ((end - 1 - i) % 8);
+            let at = i * 128 + col;
+            let mut value = 0.0f32;
+            if t < end {
+                if t < start { value = past(at); }
+                else { value = input_at((t - start) * stride + col); }
+            }
+            put_key(at, value);
+            i = i + 1;
+        }
+    }
+}

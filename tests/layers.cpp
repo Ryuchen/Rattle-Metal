@@ -1,5 +1,7 @@
 #include <cassert>
 #include <cstdio>
+#include <string>
+#include <vector>
 
 static unsigned front, hidden, state, captured, restored, finished;
 static unsigned convolution, checkpoint, next_state, kv_writes;
@@ -7,7 +9,116 @@ static unsigned convolution, checkpoint, next_state, kv_writes;
 static unsigned visits, taps, submissions, conv_rows, delta_rows, ple_rows;
 static int budget = 1;
 static unsigned tokens[4], counted, sampled, reported;
+using Trace = std::vector<std::string>;
+static Trace events;
+static unsigned lookup_result, proceed = 1, guesses;
+using std::to_string;
 extern "C" {
+unsigned rattle_decode_round(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_cost_depth(unsigned left) { return left - 1; }
+unsigned rattle_adaptive_depth() { return 3; }
+unsigned rattle_available_depth(unsigned limit) { return limit; }
+unsigned rattle_propose_tokens(unsigned requested, unsigned limit) {
+    events.push_back("request " + to_string(requested) + "/" + to_string(limit));
+    return lookup_result;
+}
+unsigned rattle_target_rows() { return 3; }
+void rattle_project_head(unsigned greedy) { events.push_back("head " + to_string(greedy)); }
+void rattle_project_adapter(unsigned greedy) { events.push_back("adapter " + to_string(greedy)); }
+unsigned rattle_confirm_window() { return 2; }
+unsigned rattle_settle_rows(unsigned keep) { events.push_back("settle"); return keep - 1; }
+void rattle_record_lookup(unsigned n, unsigned accepted) {
+    events.push_back("lookup " + to_string(accepted) + "/" + to_string(n));
+}
+void rattle_observe_rows(unsigned n) { events.push_back("observe " + to_string(n)); }
+void rattle_record_acceptance(unsigned n, unsigned accepted) {
+    events.push_back("accept " + to_string(accepted) + "/" + to_string(n));
+}
+unsigned rattle_external_active() { return !lookup_result; }
+void rattle_commit_external(unsigned keep) { events.push_back("external " + to_string(keep)); }
+void rattle_finish_round(unsigned n, unsigned keep, unsigned proposed) {
+    assert(n == 2 && keep == 2 && proposed == lookup_result);
+    events.push_back("finish");
+}
+unsigned rattle_deliver_row(unsigned i) { events.push_back("row " + to_string(i)); return proceed; }
+
+void rattle_graph_slots(unsigned);
+void rattle_bind_ple() { events.push_back("ple"); }
+void rattle_bind_recurrent(unsigned i) { events.push_back("gdn " + to_string(i)); }
+void rattle_bind_kv(unsigned i) { events.push_back("kv " + to_string(i)); }
+unsigned rattle_graph_fence(unsigned, unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_depends_on(unsigned index, unsigned first, unsigned end) {
+    assert(first == 2 && end == 5);
+    return index == 1;
+}
+void rattle_drop_fence() { events.push_back("drop"); }
+void rattle_graph_unpack(unsigned, unsigned, unsigned, unsigned, unsigned);
+void rattle_publish_slot(unsigned i, unsigned out) {
+    events.push_back("slot " + to_string(i) + "=" + to_string(out));
+}
+void rattle_publish_windows(unsigned first, unsigned end) {
+    events.push_back("windows " + to_string(first) + "-" + to_string(end));
+}
+void rattle_publish_history(unsigned first, unsigned end) {
+    events.push_back("history " + to_string(first) + "-" + to_string(end));
+}
+unsigned rattle_model_pass(unsigned, unsigned, unsigned);
+void rattle_bind_graph() { events.push_back("bind"); }
+unsigned rattle_replay_graph() { events.push_back("replay"); return 41; }
+void rattle_overlap_ple() { events.push_back("overlap"); }
+unsigned rattle_run_stack() { events.push_back("stack"); return 42; }
+void rattle_count_fused() { events.push_back("fused"); }
+void rattle_save_graph(unsigned h) { events.push_back("save " + to_string(h)); }
+void rattle_advance_offset() { events.push_back("advance"); }
+
+unsigned rattle_router_layout(unsigned);
+unsigned rattle_route_one() { return 0; }
+unsigned rattle_route_tiles(unsigned parts) { return parts; }
+unsigned rattle_route_prompt(unsigned x, unsigned y, unsigned threads) {
+    assert(x == 32 && threads == 512);
+    return 100 + y;
+}
+void rattle_attention_dispatch(unsigned, unsigned, unsigned);
+void rattle_bind_scan(unsigned bytes, unsigned stats) {
+    events.push_back("scratch " + to_string(bytes) + "/" + to_string(stats));
+}
+void rattle_scan_grid(unsigned x, unsigned y, unsigned z, unsigned groups) {
+    events.push_back("scan " + to_string(x) + "x" + to_string(y) + "x" + to_string(z) + "/" + to_string(groups));
+}
+void rattle_synchronize() { events.push_back("barrier"); }
+void rattle_bind_finish() { events.push_back("merge"); }
+void rattle_bind_direct() { events.push_back("direct"); }
+void rattle_finish_grid(unsigned heads, unsigned rows, unsigned threads) {
+    assert(heads == 16 && threads == 1024);
+    events.push_back("finish " + to_string(rows));
+}
+
+unsigned rattle_prefill(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+void rattle_forward_prompt(unsigned begin, unsigned end) {
+    events.push_back("forward " + std::to_string(begin) + "-" + std::to_string(end));
+}
+void rattle_commit_prompt(unsigned rows) { events.push_back("commit " + std::to_string(rows)); }
+void rattle_save_prompt() { events.push_back("save"); }
+unsigned rattle_first_token() { events.push_back("emit"); return proceed; }
+void rattle_seed_draft(unsigned end) { events.push_back("seed " + std::to_string(end)); }
+
+unsigned rattle_proposal_window(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+void rattle_stop_flash() { events.push_back("stop"); }
+void rattle_propose_flash(unsigned count) { events.push_back("flash " + std::to_string(count)); }
+unsigned rattle_lookup_prompt(unsigned limit) { events.push_back("lookup " + std::to_string(limit)); return lookup_result; }
+void rattle_defer_draft() { events.push_back("defer"); }
+void rattle_merge_draft() { events.push_back("merge"); }
+void rattle_draft_chain(unsigned, unsigned);
+void rattle_run_mtp(unsigned count, unsigned proposed) {
+    events.push_back("mtp");
+    rattle_draft_chain(count, proposed);
+}
+void rattle_publish_draft() { events.push_back("publish"); }
+unsigned rattle_predict_draft() { return ++guesses == 2 ? 248046 : 31; }
+void rattle_extend_draft(unsigned token, unsigned index) {
+    events.push_back("extend " + std::to_string(token) + " at " + std::to_string(index));
+}
+
 unsigned rattle_sample_token(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_constrained_token() { return 5; }
 unsigned rattle_maximum() { return 3; }
@@ -208,6 +319,75 @@ void rattle_finish() { ++finished; }
 }
 
 int main() {
+    proceed = 0;
+    assert(rattle_decode_round(3, 4, 0, 1, 1, 0) == 0);
+    assert(events == Trace({"request 3/2", "adapter 0", "settle", "observe 2", "accept 1/2",
+                            "external 2", "finish", "row 0"}));
+    events.clear();
+    proceed = 1;
+    lookup_result = 2;
+    assert(rattle_decode_round(5, 2, 1, 1, 0, 1) == 1);
+    assert(events == Trace({"request 4/2", "head 1", "settle", "lookup 1/2", "accept 1/2",
+                            "finish", "row 0", "row 1"}));
+    lookup_result = 0;
+    events.clear();
+    rattle_graph_slots(5);
+    assert(events == Trace({"ple", "gdn 0", "gdn 1", "gdn 2", "kv 3", "gdn 4"}));
+    events.clear();
+    assert(rattle_graph_fence(2, 5, 3, 2, 1) == 8);
+    assert(rattle_graph_fence(2, 5, 3, 2, 0) == 5);
+    assert(events.empty());
+    assert(rattle_graph_fence(2, 5, 3, 1, 0) == 2);
+    assert(events == Trace({"drop"}));
+    events.clear();
+    rattle_graph_unpack(2, 1, 3, 4, 12);
+    assert(events == Trace({"slot 0=1", "slot 1=2", "windows 3-6", "history 6-9", "history 9-12"}));
+    events.clear();
+    assert(rattle_model_pass(4, 1, 0) == 42);
+    assert(events == Trace({"bind", "stack", "fused", "save 42", "advance"}));
+    events.clear();
+    assert(rattle_model_pass(4, 1, 1) == 41);
+    assert(events == Trace({"bind", "replay", "advance"}));
+    events.clear();
+    assert(rattle_model_pass(32, 0, 0) == 42);
+    assert(events == Trace({"overlap", "stack", "advance"}));
+    events.clear();
+    assert(rattle_router_layout(1) == 0 && rattle_router_layout(32) == 104);
+    assert(rattle_router_layout(33) == 8 && rattle_router_layout(97) == 4);
+    assert(rattle_router_layout(161) == 2 && rattle_router_layout(2049) == 1);
+    rattle_attention_dispatch(1, 0, 0);
+    assert(events == Trace({"direct", "finish 1"}));
+    events.clear();
+    rattle_attention_dispatch(4, 8, 1);
+    assert(events == Trace({"scratch 266240/262144", "scan 8x4x2/1", "barrier", "merge", "finish 4", "barrier"}));
+    events.clear();
+    rattle_attention_dispatch(2, 16, 0);
+    assert(events == Trace({"scratch 266240/262144", "scan 2x1x16/2", "barrier", "merge", "finish 2", "barrier"}));
+    events.clear();
+    assert(rattle_prefill(2050, 1024, 1024, 1, 1, 0) == 1);
+    assert(events == Trace({"seed 1024", "forward 1024-2048", "save", "seed 2048", "forward 2048-2049",
+                            "seed 2049", "forward 2049-2050", "save", "emit", "seed 2050"}));
+    events.clear();
+    assert(rattle_prefill(5, 4, 0, 0, 0, 1) == 1);
+    assert(events == Trace({"forward 0-4", "commit 4", "forward 4-5", "commit 1", "emit"}));
+    events.clear();
+    proceed = 0;
+    assert(rattle_prefill(2050, 1024, 2050, 1, 1, 0) == 0);
+    assert(events == Trace({"emit"}));
+    events.clear();
+    assert(rattle_proposal_window(3, 0, 3, 1, 0, 0, 0, 0) == 0);
+    assert(rattle_proposal_window(3, 3, 3, 1, 0, 0, 0, 1) == 0);
+    assert(events == Trace({"defer", "lookup 3", "merge", "mtp", "extend 31 at 0"}) && guesses == 2);
+    events.clear();
+    lookup_result = 2;
+    assert(rattle_proposal_window(3, 1, 3, 0, 0, 0, 0, 0) == 2);
+    assert(events == Trace({"lookup 3", "mtp", "publish"}) && guesses == 2);
+    events.clear();
+    assert(rattle_proposal_window(3, 3, 1, 0, 1, 0, 0, 0) == 0);
+    assert(rattle_proposal_window(3, 0, 2, 1, 1, 1, 0, 0) == 0);
+    assert(events == Trace({"flash 1", "stop"}));
+    puts("PASS ARM64 cached prefill, early stop, lookup, MTP and external drafts");
+
     assert(rattle_sample_token(8, 4, 1, 1, 1, 0) == 248069 && reported == 248069);
     assert(rattle_sample_token(8, 4, 0, 1, 1, 0) == 5 && reported == 5);
     assert(rattle_sample_token(8, 4, 0, 0, 1, 0) == 3 && reported == 3);

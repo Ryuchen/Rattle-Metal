@@ -476,7 +476,9 @@ def body(
             values["v" + dst] = slots[slot]
         elif op in BINARY:
             dst, x, y, *types = args
-            if types and types not in (["u32"], ["f32"]):
+            if types and types not in (["u32"], ["f32"]) and not (
+                types == ["bool"] and op in ("eq", "ne")
+            ):
                 raise ValueError(f"unsupported operand types {types}")
             expr = f"({read(x)} {BINARY[op]} {read(y)})"
             if reference:

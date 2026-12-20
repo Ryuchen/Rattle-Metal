@@ -1,0 +1,34 @@
+unsafe extern "Rattle" {
+    safe fn forward_prompt(begin: u32, end: u32);
+    safe fn commit_prompt(rows: u32);
+    safe fn checkpoint(end: u32, size: u32, chunk: u32) -> u32;
+    safe fn save_prompt();
+    safe fn first_token() -> u32;
+    safe fn seed_draft(end: u32);
+}
+
+pub fn prefill(size: u32, chunk: u32, cached: u32, store: u32, mtp: u32, external: u32) -> u32 {
+    let mut end = 0;
+    while end < size {
+        if end < cached {
+            end = cached;
+        } else {
+            let begin = end;
+            end = size;
+            if size - begin > 1 {
+                end = size - 1;
+                if end - begin > chunk { end = begin + chunk; }
+            }
+            forward_prompt(begin, end);
+            if external == 1 { commit_prompt(end - begin); }
+            if store == 1 {
+                if checkpoint(end, size, chunk) == 1 { save_prompt(); }
+            }
+        }
+        if end == size {
+            if first_token() == 0 { return 0; }
+        }
+        if mtp == 1 { seed_draft(end); }
+    }
+    1
+}

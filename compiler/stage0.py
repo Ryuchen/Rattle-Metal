@@ -17,6 +17,7 @@ from scalar import PROJECT, ROOT, lower
 
 RATTLE = ROOT / ".local/rattle/rattle"
 STAGE = RATTLE / "reference/stage0"
+COMPILER_BATCH_ITEMS = 512
 
 
 def prepare(work: Path) -> str:
@@ -48,23 +49,30 @@ def prepare(work: Path) -> str:
     )
 
 
-def pieces(folder: Path):
+def pieces(root: Path):
     batch, size = [], 0
-    for path in sorted(folder.rglob("*.rt")):
+    for path in sorted(root.parent.rglob("*.rt")):
         parts = (
-            ()
-            if path == folder / "lib.rt"
-            else path.relative_to(folder).with_suffix("").parts
+            () if path == root else path.relative_to(root.parent).with_suffix("").parts
         )
         name = "".join(f'text "{part}" ∷ ' for part in parts) + "[]"
         data = path.read_bytes()
-        if batch and size >= 30000:
-            yield batch
-            batch, size = [], 0
-        chunks = (data[i : i + 64] for i in range(0, len(data), 64))
-        text = ", ".join("[ " + ", ".join(map(str, chunk)) + " ]" for chunk in chunks)
-        batch.append(f"({name}, joined [ {text} ])")
-        size += len(data)
+        # The generated ABI listings put several independent constants on a single line.
+        pieces = (
+            re.split(rb"(?<=; )(?=pub const )", data)
+            if path.parent.parent.name == "listings"
+            else [data]
+        )
+        for piece in pieces:
+            if batch and size >= 30000:
+                yield batch
+                batch, size = [], 0
+            chunks = (piece[i : i + 64] for i in range(0, len(piece), 64))
+            text = ", ".join(
+                "[ " + ", ".join(map(str, chunk)) + " ]" for chunk in chunks
+            )
+            batch.append(f"({name}, joined [ {text} ])")
+            size += len(piece)
     if batch:
         yield batch
 
@@ -133,23 +141,56 @@ def compile_std(work: Path, crates: list[str], items: str):
     link(reference(ir), {}, ROOT / ".build/stdlib.o", "", True)
 
 
-def translate_library(work: Path, imports: str, scopes: list, cache: Path, start=0):
+def translate_library(
+    work: Path, imports: str, scopes: list, cache: Path, compiler=False, start=None
+):
     src = work / "src"
     cache.mkdir(parents=True, exist_ok=True)
     skipped = []
     module = src / "Batches.antt"
-    with (src / "Lib.antt").open("a") as out:
-        out.write("pub mod Batches\n")
+    (src / "Lib.antt").write_text(
+        "".join(f"pub mod {name}\n" for name in scopes[-1][0]) + "pub mod Batches\n"
+    )
+    if not compiler:
+        traits = cache / "traits"
+        if not traits.exists():
+            module.write_text(
+                imports + "from Build.Core use value as core\n"
+                "abbrev pub value : List (List ℕ × ℕ)\n"
+                "value = built_in_traits (items_of (then_named (λ _. no_item) core) core)\n"
+            )
+            staged = work / traits.name
+            staged.write_text(evaluate_module(module, "value"))
+            staged.replace(traits)
+        start = 0
     for crates, items in scopes:
         uses = "".join(f"from Build.{dep} use value as {dep}\n" for dep in crates)
         header = imports + uses
-        module.write_text(
-            header + f"abbrev pub value : List ℕ\nvalue = batch_ends 30000 {items}\n"
-        )
-        ends = evaluate_module(module, "value")
-        if not re.fullmatch(r"(?:\d+\s*∷\s*)+\[\]\s*", ends):
-            raise ValueError(f"unexpected batch boundaries: {ends[:100]}")
-        cuts = [int(x) for x in re.findall(r"\d+", ends) if int(x) > start]
+        if compiler:
+            # Named.count starts the crate. The delayed Items index holds its exclusive end.
+            named = (src / f"{crates[-1]}.antt").read_text()
+            prefix, _, indexes = named.rpartition("; indexes = ")
+            first = re.search(r"record \{failures = \[\]; count = (\d+);", prefix)
+            limit = re.search(r"; count = (\d+); table = ", indexes)
+            if not first or not limit:
+                raise ValueError(f"missing item bounds for {crates[-1]}")
+            begin, stop = int(first[1]), int(limit[1])
+            if start is not None and begin != start:
+                raise ValueError(f"noncontiguous compiler package {crates[-1]}")
+            start = begin
+            cuts = [
+                min(i + COMPILER_BATCH_ITEMS, stop)
+                for i in range(begin, stop, COMPILER_BATCH_ITEMS)
+            ]
+        else:
+            module.write_text(
+                header
+                + f"abbrev pub value : List ℕ\nvalue = batch_ends 30000 {items}\n"
+            )
+            ends = evaluate_module(module, "value")
+            if not re.fullmatch(r"(?:\d+\s*∷\s*)+\[\]\s*", ends):
+                raise ValueError(f"unexpected batch boundaries: {ends[:100]}")
+            cuts = [int(x) for x in re.findall(r"\d+", ends) if int(x) > start]
         if not cuts:
             raise ValueError(f"no items in {crates[-1]}")
         for end in cuts:
@@ -178,6 +219,7 @@ def translate_library(work: Path, imports: str, scopes: list, cache: Path, start
         raise ValueError(
             f"inspect skipped definitions in {cache}: {', '.join(skipped)}"
         )
+    return start
 
 
 def main():
@@ -188,7 +230,7 @@ def main():
     mode.add_argument(
         "--compiler",
         action="store_true",
-        help="translate the first compiler crates through parallel",
+        help="translate every compiler crate through the bootstrap entry point",
     )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
@@ -219,6 +261,11 @@ def main():
             manifest = (
                 (ROOT / ".build/bootstrap/bootstrap.crates").read_text().splitlines()
             )
+        if args.compiler and manifest[-1].split()[:2] != [
+            "bootstrap",
+            "compiler/cli/bootstrap/src/main.rt",
+        ]:
+            raise ValueError("missing bootstrap entry point")
         revision = subprocess.check_output(["git", "-C", RATTLE, "rev-parse", "HEAD"])
         inputs = hashlib.sha256(revision)
         for source in (
@@ -237,19 +284,30 @@ def main():
         every = "(λ _. no_item)"
         crates = []
         scopes = []
-        (src / "Lib.antt").touch()
+        sources = []
         for row in manifest:
-            name, root, *deps = row.split()
-            folder = (RATTLE / root).parent
-            if not (folder / "lib.rt").is_file():
-                raise FileNotFoundError(f"{root} missing, run make setup-bootstrap")
-            module = name.capitalize()
-            batches = list(pieces(folder))
+            name, entry, *deps = row.split()
+            base = ROOT / ".build/bootstrap" if entry.startswith("build/") else RATTLE
+            root = base / entry
+            if not root.is_file():
+                raise FileNotFoundError(f"{root} missing, run make bootstrap-inputs")
+            batches = list(pieces(root))
             inputs.update(row.encode())
             for batch in batches:
                 for piece in batch:
                     inputs.update(hashlib.sha256(piece.encode()).digest())
-            saved = cache / f"{module}-{inputs.hexdigest()}.antt"
+            sources.append((name, root, deps, inputs.hexdigest()))
+            if not args.compiler and name in ("std", "bootstrap"):
+                break
+        compiler_cache = ROOT / ".build/compiler-bodies" / inputs.hexdigest()
+        if args.compiler:
+            print("Compiler cache", compiler_cache, flush=True)
+        (src / "Lib.antt").touch()
+        below = {}
+        previous_end = None
+        for name, root, deps, digest in sources:
+            module = name.capitalize()
+            saved = cache / f"{module}-{digest}.antt"
             target = src / f"{module}.antt"
             if saved.exists():
                 shutil.copyfile(saved, target)
@@ -257,6 +315,7 @@ def main():
                     out.write(f"pub mod {module}\n")
                 print("Reuse", module, flush=True)
             else:
+                batches = list(pieces(root))
                 names = [f"Syntax{module}{i}" for i in range(len(batches))]
                 with (src / "Lib.antt").open("a") as out:
                     out.writelines(f"pub mod {part}\n" for part in names)
@@ -284,32 +343,28 @@ def main():
             crates.append(module)
             every = f"(then_named {every} {module})"
             items = f"(items_of {every} {module})"
-            scopes.append((tuple(crates), items))
-            if name == ("parallel" if args.compiler else "std"):
-                break
+            if args.compiler:
+                below[name] = {module}.union(*(below[dep] for dep in deps))
+                if "Std" in crates and module != "Std":
+                    visible = tuple(c for c in crates if c in below[name])
+                    lookup = "(λ _. no_item)"
+                    for dep in visible:
+                        lookup = f"(then_named {lookup} {dep})"
+                    scope = (visible, f"(items_of {lookup} {module})")
+                    previous_end = translate_library(
+                        work,
+                        imports,
+                        [scope],
+                        compiler_cache,
+                        compiler=True,
+                        start=previous_end,
+                    )
+                (src / "Lib.antt").write_text("".join(f"pub mod {c}\n" for c in crates))
+            else:
+                scopes.append((tuple(crates), items))
         if args.compiler:
-            first = crates.index("Std") + 1
-            if crates[first:] != [
-                "Std_lemmas",
-                "Goal_lemmas",
-                "Limits",
-                "Base",
-                "Encoding",
-                "Stack",
-                "Mir",
-                "Memo",
-                "Walk",
-                "Pool",
-                "Parallel",
-            ]:
-                raise ValueError(f"unexpected compiler crates: {crates[first:]}")
-            header = (src / "Std_lemmas.antt").read_text()
-            start = int(
-                header.split("record {failures = []; count = ")[1].split(";")[0]
-            )
-            cache = ROOT / ".build/compiler-bodies" / inputs.hexdigest()
-            translate_library(work, imports, scopes[first:], cache, start)
-        elif args.std or args.bodies:
+            return
+        if args.std or args.bodies:
             if crates != ["Core", "Os", "Access", "Global", "Alloc", "Heap", "Std"]:
                 raise ValueError(f"unexpected standard library crates: {crates}")
             if args.bodies:

@@ -203,7 +203,7 @@ If you have multiple translation caches, pass `BODIES=.build/bodies/<digest>` to
 
 ### Translate the first compiler packages on Darwin
 
-After the standard library translation, copy `Crate_types`, the matching `Ends` file, and the numbered `Mir` files through the end of `parallel` into the same Linux reference directory. The comparison reads the package boundaries from `Crate_std_lemmas` and `Crate_types`. The translation and object build use the local sources and Darwin caches.
+For the full compiler comparison, use the Linux reference directory containing `Crate_std_lemmas`, `Ends`, and the numbered `Mir` files through `bootstrap`. The comparison reads the complete package list from the local bootstrap manifest. Kernel generation does not require a self-hosted Darwin compiler.
 
 ```sh
 make bootstrap-compiler
@@ -211,9 +211,11 @@ make compare-compiler LINUX_STAGE1=/path/to/bootstrap.work
 make compiler-objects
 ```
 
-The frontend translated `std_lemmas`, `goal_lemmas`, `limits`, `base`, `encoding`, `stack`, `mir`, `memo`, `walk`, `pool`, and `parallel` in 24 batches. All 2,455 items matched Linux across 2,852 MIR definitions with no skips. Of the 1,562 function definitions, the Darwin backend emitted 506 ARM64 entry points, deferred 323 generic templates, and could not compile 733 functions. The [native test](tests/compiler.c) links the Mach-O object and calls thirteen functions covering configuration, item IDs, decoding error construction and borrowed field access, a MIR reader, a list of byte constants, a borrowed list element, and both bounds of a parallel work range (`Cut`).
+In the first twelve-package run, the frontend translated `std_lemmas`, `goal_lemmas`, `limits`, `base`, `encoding`, `stack`, `mir`, `memo`, `walk`, `pool`, `parallel`, and `types` in 19 batches. All 5,784 items matched Linux across 7,244 MIR definitions with no skips. The driver reads each package's item range from the Darwin name resolver and translates up to 512 items at a time. This keeps the `types` translation within AnTT's default 8 GiB limit per task.
 
-Use `COMPILER_BODIES=.build/compiler-bodies/<digest>` to select a specific translation for comparison or compilation. The object and JSON report are in `.build/compiler/`. The source and skip lists include the seven standard library packages used to resolve dependencies. Function counts cover only the eleven compiler packages. Building a self-hosted Darwin compiler still requires the remaining packages and broader MIR support.
+Of the 4,045 function definitions, the Darwin backend emitted 824 ARM64 entry points, deferred 369 generic templates, and could not compile 2,852 functions. Of those, 1,829 depend on opaque layouts. The [native test](tests/compiler.c) links the Mach-O object and calls eighteen functions covering configuration, item IDs, decoding error construction and borrowed field access, a MIR reader, a list of byte constants, a borrowed list element, both bounds of a parallel work range (`Cut`), integer classification, language defaults, and type table indices.
+
+Use `COMPILER_BODIES=.build/compiler-bodies/<digest>` to select a specific translation for comparison or compilation. The object and JSON report are in `.build/compiler/`. The source and skip lists include the seven standard library packages used to resolve dependencies. Function counts cover only the twelve compiler packages. Building a self-hosted Darwin compiler still requires the remaining packages and broader MIR support.
 
 
 ### Use MIR from the upstream compiler
@@ -272,7 +274,11 @@ make model MODEL=/path/to/qwen4
 
 ### Generate the Qwen4 layer plans
 
-The twenty [layer programs](layers) describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. [The stack](layers/stack.rt) runs all 40 Qwen4 layers, including five DFlash taps. [The restore plan](layers/restore.rt) rolls the PLE window and 30 GDN states back to the accepted prefix.
+The 30 [layer programs](layers) describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. [The stack](layers/stack.rt) runs all 40 Qwen4 layers, including five DFlash taps. [The restore plan](layers/restore.rt) rolls the PLE window and 30 GDN states back to the accepted prefix.
+
+The [prefill plan](layers/prefill.rt) resumes from a cached prefix, separates the final prompt row, and schedules checkpoint saves and the first token. If the caller stops on that token, the plan returns before seeding the next draft. The [proposal window](layers/proposal_window.rt) bounds speculation by the verification partition and chooses between prompt lookup, MTP, and an external draft. The [draft chain](layers/draft_chain.rt) publishes the pending MTP state on a lookup hit and stops expanding guesses at a turn boundary.
+
+The [decode round](layers/decode_round.rt) settles drafts before delivering accepted rows. [Model execution](layers/model_pass.rt) coordinates capture and replay with [state bindings](layers/graph_slots.rt), [buffer dependencies](layers/graph_fence.rt) and [output ranges](layers/graph_unpack.rt). The [attention](layers/attention_dispatch.rt) and [router](layers/router_layout.rt) plans select dispatch dimensions and scratch space.
 
 The [draft plan](layers/draft.rt) schedules MTP input projection, attention, expert routing, and residuals. It selects the short-window path only for text without adapters, with at most four rows reaching or crossing the end of the prompt. The [graph plan](layers/graph_action.rt) chooses eager execution, capture, or replay for a given window. Replay requires matching KV capacity, attention partition count, and sparse mode. [Partition selection](layers/partitions.rt) also limits the [verification depth](layers/verification_depth.rt) so a window never changes the reduction order of an earlier row.
 
@@ -295,9 +301,11 @@ The other four kernels use Metal SIMD-group matrices. The [tile bindings](compil
 
 The [Metal generator](compiler/group.py) turns single-use MIR loop guards into loop conditions and exposes constant steps to the Metal compiler. It requests full unrolling for small fixed tile loops. For GDN, it emits the same MIR body twice, once with eight valid rows and once for the partial tile. The GPU tests cover 7, 8, 9, and 23 rows and compare both the output and final state. Quantized projections require each split to contain whole weight groups of 32, 64, or 128 elements. Dense FP16 projections still mask the last tile.
 
-Gabbro supplies the packed or plain KV readers, projection path selection, split reduction, and buffer bindings. The [standalone fixture](tests/tiles.metal) selects 3-bit weights and plain KV. The [GPU checks](tests/check.mm) run both source and offline libraries. Gabbro's model suite checks more weight formats, grouped expert routing, strided V, and packed KV.
+Gabbro supplies the packed or plain KV readers, projection path selection and buffer bindings. The [standalone fixture](tests/tiles.metal) selects 3-bit weights and plain KV. The [GPU checks](tests/check.mm) run both source and offline libraries. Gabbro's model suite checks more weight formats, grouped expert routing, strided V, and packed KV.
 
-The [decode programs](kernels/decode) generate 17 Metal function bodies. [HC mixing](kernels/decode/hc_mix.rt) handles activation, up-projection, gating, injection, and reduction. Gabbro retains normalization and down-projection. Two handle affine and fused GDN projections, including draft row selection. Four implement partitioned grouped-query attention, from the per-key update to the final reduction. Ten implement MoE routing, expert projection scheduling, SwiGLU, and combination. The fused verification path pairs repeated experts across two to four tokens. The [fragment generator](compiler/fragments.py) binds each external operation to its Metal expression. Gabbro supplies the kernel signatures, packed weight readers, vector dot products, and device bindings. Test these bodies through Gabbro with real weights.
+The 54 [Metal bodies](kernels/decode) cover embeddings, PLE, HC normalization and projections, quantized affine operations, dense products, GDN preparation, QSA, attention, MoE routing and expert execution. The [fragment generator](compiler/fragments.py) maps typed operations to Metal loads, stores, SIMD reductions and matrix instructions. Gabbro supplies kernel signatures, device bindings and runtime specialization. Test the composed kernels through Gabbro with real weights.
+
+[Radix selection](kernels/decode/radix_select.rt) shares one cutoff and compaction algorithm across direct, local and merge dispatches. Equal scores favor later blocks. [Partition indexing](kernels/decode/partition_index.rt) packs four-token blocks into 16-bit entries. [Split attention](kernels/decode/split_qkv.rt) reads the actual KV strides and publishes partial results and normalization statistics for the [merge](kernels/decode/merge_qkv.rt).
 
 Start with a trusted Linux Stage 5 build at the pinned revision. Run the following command from this repository on Linux, passing the upstream directory that contains `build/rattle`.
 

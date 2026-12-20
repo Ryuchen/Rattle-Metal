@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn add_half(x0: f32, x1: f32) -> f32;
+    safe fn round_half(x0: f32) -> f32;
+    safe fn gate_value(x0: f32) -> f32;
+    safe fn get_up(x0: u32) -> f32;
+    safe fn get_state(x0: u32) -> f32;
+    safe fn write_mix(x0: u32, x1: f32);
+}
+
+pub fn hc_combine(col: u32, row: u32) {
+    let mut sum = 0.0f32;
+    let mut stream = 0;
+    while stream < 4 {
+        let index = row * 8192 + stream * 2048 + col;
+        sum = add_half(sum, round_half(gate_value(get_up(index)) * get_state(index)));
+        stream = stream + 1;
+    }
+    write_mix(row * 2048 + col, sum * 0.25f32);
+}

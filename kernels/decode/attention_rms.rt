@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn input_at(x0: u32) -> f32;
+    safe fn sum_float(x0: f32) -> f32;
+    safe fn put_sum(x0: u32, x1: f32);
+    safe fn sync_group();
+    safe fn get_sum(x0: u32) -> f32;
+    safe fn inverse_root(x0: f32) -> f32;
+    safe fn as_float(x0: u32) -> f32;
+    safe fn put_norm(x0: u32, x1: f32);
+    safe fn scale_at(x0: u32) -> f32;
+}
+
+pub fn attention_rms(lane: u32, group: u32, head: u32, groups: u32, threads: u32, row_stride: u32, pitch: u32) {
+    let width = threads * 4;
+    let mut base = group * width + lane * 4;
+    let mut src = base;
+    if row_stride > 0 {
+        src = group * row_stride + head * pitch + lane * 4;
+        base = base + head * groups * width;
+    }
+    let mut sum = 0.0f32;
+    let mut i = 0;
+    while i < 4 {
+        let x = input_at(src + i);
+        sum = sum + x * x;
+        i = i + 1;
+    }
+    let part = sum_float(sum);
+    if lane % 32 == 0 { put_sum(lane / 32, part); }
+    sync_group();
+    let mut total = get_sum(0);
+    if width == 256 { total = total + get_sum(1); }
+    let inv = inverse_root(total / as_float(width) + 0.000001f32);
+    i = 0;
+    while i < 4 {
+        put_norm(base + i, input_at(src + i) * inv * scale_at(lane * 4 + i));
+        i = i + 1;
+    }
+}

@@ -12,6 +12,8 @@ typedef struct { Bytes bytes; } Reader;
 typedef struct { uint32_t count; Reader input; } RawList;
 typedef struct { RawList raw; } Constants;
 typedef struct { uintptr_t start, end; } Cut;
+typedef struct { uint32_t index; } Ty;
+typedef struct { bool flags[13]; } Settings;
 extern CompilationConfig rattle_item_31937(uint32_t);
 extern uint32_t rattle_item_31938(CompilationConfig);
 extern bool rattle_item_31940(CompilationConfig, CompilationConfig);
@@ -25,6 +27,11 @@ extern Constants rattle_item_32947(Bytes);
 extern int64_t rattle_item_33016(const int64_t*);
 extern uintptr_t rattle_item_34027(Cut);
 extern uintptr_t rattle_item_34028(Cut);
+extern bool rattle_item_34450(uint8_t);
+extern bool rattle_item_34451(uint8_t);
+extern Settings rattle_item_34943(void);
+extern Ty rattle_item_34949(uint32_t);
+extern uint32_t rattle_item_34950(Ty);
 
 int main(void) {
     CompilationConfig a = rattle_item_31937(128), b = rattle_item_31937(256);
@@ -48,5 +55,15 @@ int main(void) {
     Cut cut = {17, UINT64_C(0x10000000f)};
     assert(rattle_item_34027(cut) == 17);
     assert(rattle_item_34028(cut) == UINT64_C(0x10000000f));
+    for (uint8_t kind = 0; kind < 12; ++kind) {
+        assert(rattle_item_34450(kind) == (kind >= 6));
+        assert(rattle_item_34451(kind) == (kind == 4 || kind == 10));
+    }
+    Settings settings = rattle_item_34943();
+    for (unsigned i = 0; i < 13; ++i) assert(!settings.flags[i]);
+    Ty ty = rattle_item_34949(UINT32_C(0x80000001));
+    assert(ty.index == UINT32_C(0x80000001));
+    assert(rattle_item_34950((Ty){UINT32_MAX}) == UINT32_MAX);
+    puts("PASS native IntTy classification, language settings and Ty indices");
     puts("PASS native CompilationConfig, ItemId, DecodeError, MIR Reader and Constants, element copy and parallel Cut");
 }

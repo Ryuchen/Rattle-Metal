@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn bind_range(x0: u32, x1: u32, x2: u32);
+    safe fn emit_pair(x0: u32, x1: u32);
+    safe fn update_rank(x0: u32, x1: u32);
+    safe fn sync_group();
+    safe fn clear_bin(x0: u32);
+    safe fn score_bits(x0: u32) -> u32;
+    safe fn threshold() -> u32;
+    safe fn increment(x0: u32);
+    safe fn bin_size(x0: u32) -> u32;
+    safe fn prefix(x0: u32) -> u32;
+    safe fn save_count(x0: u32, x1: u32, x2: u32);
+    safe fn above(x0: u32) -> u32;
+    safe fn remaining() -> u32;
+    safe fn equal(x0: u32) -> u32;
+}
+
+pub fn radix_select(lane: u32, row: u32, start: u32, capacity: u32, tile: u32, tx: u32, tiles: u32, local_pass: u32, merge_pass: u32) {
+    let end = (start + row + 1) / 4;
+    let mut valid = end;
+    let mut src = row * (capacity / 4);
+    let mut offset = row * 512;
+    let mut first = 0u32;
+    if local_pass != 0 {
+        first = tx * tile;
+        if first >= end { return; }
+        valid = end - first;
+        if valid > tile { valid = tile; }
+        offset = (row * tiles + tx) * 512;
+        src = src + first;
+    }
+    if merge_pass != 0 {
+        let mut tail = end % tile;
+        if tail > 512 { tail = 512; }
+        valid = end / tile * 512 + tail;
+        src = row * ((capacity / 4 + tile - 1) / tile) * 512;
+        first = src;
+    }
+    bind_range(src, offset, first);
+    if valid < 512 + local_pass {
+        let mut count = 512u32;
+        if local_pass != 0 { count = valid; }
+        let mut slot = lane;
+        while slot < count {
+            emit_pair(slot, slot);
+            slot = slot + 256;
+        }
+        return;
+    }
+
+    if lane == 0 { update_rank(0, 512); }
+    sync_group();
+    let mut mask = 0u32;
+    let mut bits_left = 32u32;
+    while bits_left > 0 {
+        bits_left = bits_left - 8;
+        clear_bin(lane);
+        sync_group();
+        let mut j = lane;
+        while j < valid {
+            let bits = score_bits(j);
+            if (bits & mask) == threshold() { increment((bits >> bits_left) & 255); }
+            j = j + 256;
+        }
+        sync_group();
+        let n = bin_size(255 - lane);
+        let mut before = prefix(n);
+        if lane % 32 == 31 { save_count(lane / 32, before + n, 0); }
+        sync_group();
+        let mut i = 0u32;
+        while i < lane / 32 {
+            before = before + above(i);
+            i = i + 1;
+        }
+        let rank = remaining();
+        sync_group();
+        if before < rank {
+            if rank <= before + n {
+                update_rank(threshold() | ((255 - lane) << bits_left), rank - before);
+            }
+        }
+        mask = mask | (255u32 << bits_left);
+        sync_group();
+    }
+    // Reverse traversal gives later blocks priority at the cutoff.
+    let mut high = 0u32;
+    let mut tied = 0u32;
+    let mut step = 0u32;
+    while step < valid {
+        let j = valid - 1 - step - lane;
+        let mut a = 0u32;
+        let mut b = 0u32;
+        if j < valid {
+            let bits = score_bits(j);
+            if bits > threshold() { a = 1; }
+            if bits == threshold() { b = 1; }
+        }
+        let mut x = prefix(a);
+        let mut y = prefix(b);
+        if lane % 32 == 31 { save_count(lane / 32, x + a, y + b); }
+        sync_group();
+        x = x + high;
+        y = y + tied;
+        let mut i = 0u32;
+        while i < 8 {
+            if i < lane / 32 {
+                x = x + above(i);
+                y = y + equal(i);
+            }
+            high = high + above(i);
+            tied = tied + equal(i);
+            i = i + 1;
+        }
+        if a != 0 { emit_pair(511 - x, j); }
+        if b != 0 {
+            if y < remaining() { emit_pair(remaining() - 1 - y, j); }
+        }
+        sync_group();
+        step = step + 256;
+    }
+}

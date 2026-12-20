@@ -32,10 +32,16 @@ def compare(folder, linux, compiler=False):
         with (linux / f"Crate_{crate}").open("rb") as f:
             return int(f.read(128).split(b"count = ")[1].split(b";")[0])
 
-    first = boundary("std_lemmas") if compiler else 0
-    limit = boundary("types" if compiler else "std_lemmas")
     ends = [int(x) for x in re.findall(r"\d+", (linux / "Ends").read_text())]
     cuts = [0, *ends]
+    manifest = Path(__file__).resolve().parents[1] / ".build/bootstrap/bootstrap.crates"
+    names = [row.split()[0] for row in manifest.read_text().splitlines()]
+    if names[-1] != "bootstrap":
+        raise ValueError("missing bootstrap entry point")
+    split = names.index("std_lemmas")
+    required = names[split:] if compiler else names[:split]
+    first = boundary("std_lemmas") if compiler else 0
+    limit = ends[-1] if compiler else boundary("std_lemmas")
     starts = cuts[cuts.index(first) : cuts.index(limit)]
     batches = []
     for path in folder.glob("*.antt"):
@@ -43,40 +49,27 @@ def compare(folder, linux, compiler=False):
         batches.append((int(start), int(end), crate, path))
     batches.sort()
     expected = first
-    crates = []
-    for start, end, crate, path in batches:
-        if start != expected or end <= start:
-            raise ValueError(f"noncontiguous batch at {path}")
-        if not crates or crates[-1] != crate:
-            crates.append(crate)
-        expected = end
-    required = (
-        [
-            "Std_lemmas",
-            "Goal_lemmas",
-            "Limits",
-            "Base",
-            "Encoding",
-            "Stack",
-            "Mir",
-            "Memo",
-            "Walk",
-            "Pool",
-            "Parallel",
-        ]
-        if compiler
-        else [
-            "Core",
-            "Os",
-            "Access",
-            "Global",
-            "Alloc",
-            "Heap",
-            "Std",
-        ]
-    )
-    if expected != limit or crates != required:
-        raise ValueError(f"incomplete translation: {expected}/{limit} items, {crates}")
+    remaining = iter(batches)
+    for name, next_name in zip(required, [*required[1:], None]):
+        stop = boundary(next_name) if next_name else limit
+        if stop <= expected:
+            raise ValueError(f"invalid reference boundary for {name}")
+        while expected < stop:
+            batch = next(remaining, None)
+            if batch is None:
+                raise ValueError(
+                    f"incomplete translation at {name}: {expected}/{limit}"
+                )
+            start, end, crate, path = batch
+            if (
+                crate != name.capitalize()
+                or start != expected
+                or not start < end <= stop
+            ):
+                raise ValueError(f"invalid batch for {name} at {expected}: {path}")
+            expected = end
+    if next(remaining, None):
+        raise ValueError(f"unexpected batches after {required[-1]}")
     reference = digest(linux / f"Mir{start}" for start in starts)
     actual = digest(row[3] for row in batches)
     for index, name in enumerate(("definitions", "skipped items")):

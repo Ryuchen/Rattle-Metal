@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn set_bit(x0: u32, x1: u32);
+    safe fn device_sync();
+    safe fn block_id(x0: u32) -> u32;
+}
+
+pub fn causal_mask(row: u32, lane: u32, start: u32, stride: u32) {
+    let end = start + row + 1;
+    let offset = row * stride;
+    let mut i = lane;
+    while i < stride {
+        let mut bit = 0u32;
+        if end < 2048 { if i < end { bit = 1; } }
+        set_bit(offset + i, bit);
+        i = i + 512;
+    }
+    if end < 2048 { return; }
+    device_sync();
+    let base = block_id(row * 512 + lane) * 4;
+    i = 0;
+    while i < 4 {
+        set_bit(offset + base + i, 1);
+        i = i + 1;
+    }
+    if lane < end % 4 { set_bit(offset + end - 1 - lane, 1); }
+}

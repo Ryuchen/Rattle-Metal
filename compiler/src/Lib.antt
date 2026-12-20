@@ -9,7 +9,7 @@ from RattleReference.Names.Items use Items, item
 from RattleReference.Encoding.BuiltIn use Definition, of_code, of_impl, of_static, of_thread_local, of_type
 from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
-    List, String, Text, [], accepted, digits_of, get_or, length, map, none, refused, some, take, text, zero, ℕ, ◌-◌, ◌∷◌
+    List, String, Text, [], accepted, false, digits_of, get_or, length, map, none, refused, some, suc, take, text, zero, ℕ, ◌-◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate
 from RattleReference.Program.Linking use Compiled, no_crates
@@ -80,6 +80,8 @@ term (Mir.type_term t) = ty t
 term (Mir.named_term i xs) = "n" ++ num i ++ indices xs
 term (Mir.impl_term i xs) = "w" ++ num i ++ indices xs
 term (Mir.part_term witness i) = "p" ++ num witness ++ "_" ++ num i
+term (Mir.const_term n) = "c" ++ num n
+term (Mir.array_term element count) = "a" ++ num element ++ "_" ++ num count
 term _ = "opaque"
 
 abbrev terms_of : List Mir.Term → String
@@ -131,12 +133,17 @@ mod _ (terms : List Mir.Term) where
   assign i (Mir.variant_at (Mir.deref (Mir.copy p) t)) =
       ";variant_at " ++ num i ++ " " ++ num p ++ " " ++ ty t
   assign i (Mir.variant_of x) = ";variant " ++ num i ++ operand x
+  assign i (Mir.const_value index) = ";const " ++ num i ++ " " ++ num index
+  assign i (Mir.static_pointer id) = ";static " ++ num i ++ " " ++ num id
+  assign i (Mir.intrinsic (Mir.repeat t) [ x ]) = ";fill " ++ num i ++ " " ++ ty t ++ operand x
   assign i (Mir.size_of t) = ";size " ++ num i ++ " " ++ ty t
   assign i (Mir.align_of t) = ";align " ++ num i ++ " " ++ ty t
   assign i (Mir.binary (Mir.sub Mir.strict) Mir.usize x y) =
       ";sub " ++ num i ++ operand x ++ operand y
   assign i (Mir.address_of (Mir.further (Mir.deref p (Mir.int Mir.u8)) index)) =
       ";offset " ++ num i ++ operand p ++ operand index
+  assign i (Mir.address_of (Mir.further (Mir.deref p t) index)) =
+      ";further " ++ num i ++ operand p ++ operand index ++ " " ++ ty t
   assign i (Mir.cast (Mir.int Mir.u32) (Mir.int Mir.u8) x) = ";byte " ++ num i ++ operand x
   assign i (Mir.cast (Mir.int Mir.u32) Mir.usize x) = ";widen " ++ num i ++ operand x
   assign i (Mir.address_of (Mir.element_of (Mir.deref p (Mir.generic t)) index)) =
@@ -275,6 +282,28 @@ representation r =
       | none ↦ elim r.discriminants [ [] ↦ "auto" | _ ↦ "unsupported" ]
     ] in num r.align ++ " " ++ tag ++ orders r.orders
 
+abbrev byte_values : Mir.Constants → String
+byte_values Mir.no_constants = ""
+byte_values (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.u8) n) rest) =
+    " " ++ num n ++ byte_values rest
+byte_values _ = " unsupported"
+
+abbrev byte_data : Mir.Static → String
+byte_data st = elim st.writable [
+  | false ↦ elim st.terms [
+    | [ Mir.type_term (Mir.int Mir.u8), Mir.const_term n, Mir.array_term zero (suc zero) ] ↦
+        elim st.type [
+          | Mir.generic (suc (suc zero)) ↦ elim st.initial [
+            | Mir.aggregate_constant (Mir.generic (suc (suc zero))) zero values ↦ " bytes " ++ num n ++ byte_values values
+            | _ ↦ ""
+          ]
+          | _ ↦ ""
+        ]
+    | _ ↦ ""
+  ]
+  | _ ↦ ""
+]
+
 abbrev pub definitions : Items → List Definition → String
 definitions _ [] = ""
 definitions items (of_impl id impl ∷ rest) =
@@ -291,7 +320,7 @@ definitions items (of_code id f ∷ rest) =
       ++ " " ++ num f.generics.parameter_count ++ terms_of f.generics.terms
       ++ "/" ++ args f.parameters ++ "/" ++ args f.variables
       ++ emit items f.generics.terms f.body ++ definitions items rest
-definitions items (of_static st ∷ rest) = "|static " ++ num st.id ++ definitions items rest
+definitions items (of_static st ∷ rest) = "|static " ++ num st.id ++ byte_data st ++ definitions items rest
 definitions items (of_thread_local id _ ∷ rest) = "|thread " ++ num id ++ definitions items rest
 
 abbrev compile : (Items → List Definition → String) → Compiled → Text → String

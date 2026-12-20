@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "Rattle" {
+    safe fn fused_multiply_add(a: f32, b: f32, c: f32) -> f32;
+    safe fn lowest() -> f32;
+    safe fn larger(x0: f32, x1: f32) -> f32;
+    safe fn peak_at(x0: u32) -> f32;
+    safe fn max_float(x0: f32) -> f32;
+    safe fn fast_exp(x0: f32) -> f32;
+    safe fn mass_at(x0: u32) -> f32;
+    safe fn sum_float(x0: f32) -> f32;
+    safe fn add_pair(x0: u32, x1: f32);
+    safe fn write_pair(x0: u32, x1: f32);
+}
+
+pub fn merge_qkv(row: u32, lane: u32, parts: u32) {
+    let start = row * parts;
+    let end = start + parts;
+    let mut peak = lowest();
+    let mut i = start + lane;
+    while i < end {
+        peak = larger(peak, peak_at(i));
+        i = i + 32;
+    }
+    peak = max_float(peak);
+    let mut mass = 0.0f32;
+    i = start + lane;
+    while i < end {
+        mass = fused_multiply_add(fast_exp(peak_at(i) - peak), mass_at(i), mass);
+        i = i + 32;
+    }
+    let scale = 1.0f32 / sum_float(mass);
+    i = start;
+    while i < end {
+        add_pair(i * 256 + lane * 8, fast_exp(peak_at(i) - peak));
+        i = i + 1;
+    }
+    write_pair(row * 256 + lane * 8, scale);
+}

@@ -1,0 +1,18 @@
+from Build.Traits use traits, sizes
+from RattleReference.Encoding.BuiltIn use built_ins_at
+from RattleReference.Encoding.Numbering use tuples
+from RattleReference.Names.Items use no_items
+from RattleReference.Prelude use
+    String, ℕ, find, flat_map, length, nested, none, skip, some, spells, ◌++◌
+from Scalar use definitions
+
+abbrev pub value : String
+value =
+    let lang : String → ℕ = λ (name : String). elim (find (λ it. spells name it.0) traits) [
+        | some it ↦ it.1
+        | none ↦ 0
+    ] in
+    let common = built_ins_at lang 0 in
+    let sized = λ (n : ℕ). skip (length common) (built_ins_at lang (nested tuples n)) in
+    definitions (no_items (record {max_type_depth = 128})
+        (record {search_depth = 128; max_macro_depth = 128})) (common ++ flat_map sized sizes)

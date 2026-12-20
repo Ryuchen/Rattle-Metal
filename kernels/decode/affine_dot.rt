@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// Adapted from Gabbro's oMLX affine projection helpers.
+unsafe extern "Rattle" {
+    safe fn weight_byte(index: u32) -> u32;
+    safe fn weight_word(index: u32) -> u32;
+    safe fn scaled_input(index: u32) -> f32;
+    safe fn as_float(value: u32) -> f32;
+    safe fn finish_dot(value: f32);
+}
+
+pub fn affine_dot(width: u32, bits: u32) {
+    let mut acc = 0.0f32;
+    let mask = (1u32 << bits) - 1;
+    let mut i = 0;
+    while i < width {
+        if bits == 4 {
+            let code = weight_word(i / 4);
+            let a = scaled_input(i) * as_float(code & 15);
+            let b = scaled_input(i + 1) * as_float(code & 240);
+            let c = scaled_input(i + 2) * as_float(code & 3840);
+            let d = scaled_input(i + 3) * as_float(code & 61440);
+            acc = acc + (a + b + c + d);
+            i = i + 4;
+        } else {
+            if bits == 2 {
+                let code = weight_byte(i / 4);
+                let a = scaled_input(i) * as_float(code & 3);
+                let b = scaled_input(i + 1) * as_float(code & 12);
+                let c = scaled_input(i + 2) * as_float(code & 48);
+                let d = scaled_input(i + 3) * as_float(code & 192);
+                acc = acc + (a + b + c + d);
+                i = i + 4;
+            } else {
+                let byte = i * bits / 8;
+                let shift = i * bits % 8;
+                let x = scaled_input(i);
+                acc = acc + x * as_float(weight_byte(byte) & (mask << shift));
+                if shift + bits > 8 {
+                    let high = weight_byte(byte + 1) & (mask >> (8 - shift));
+                    acc = acc + (x * 256.0f32) * as_float(high);
+                }
+                i = i + 1;
+            }
+        }
+    }
+    finish_dot(acc);
+}

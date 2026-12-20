@@ -1,0 +1,20 @@
+unsafe extern "Rattle" {
+    safe fn publish_draft();
+    safe fn predict_draft() -> u32;
+    safe fn extend_draft(token: u32, index: u32);
+}
+
+pub fn draft_chain(count: u32, proposed: u32) {
+    if proposed > 0 {
+        publish_draft();
+        return;
+    }
+    let mut i = 0;
+    while i < count {
+        let token = predict_draft();
+        if token == 248046 { return; }
+        if token == 248044 { return; }
+        if i + 1 < count { extend_draft(token, i); }
+        i = i + 1;
+    }
+}

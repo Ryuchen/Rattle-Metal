@@ -1,0 +1,49 @@
+unsafe extern "Rattle" {
+    safe fn cost_depth(left: u32) -> u32;
+    safe fn adaptive_depth() -> u32;
+    safe fn available_depth(limit: u32) -> u32;
+    safe fn propose_tokens(requested: u32, available: u32) -> u32;
+    safe fn target_rows() -> u32;
+    safe fn project_head(greedy: u32);
+    safe fn project_adapter(greedy: u32);
+    safe fn confirm_window() -> u32;
+    safe fn settle_rows(keep: u32) -> u32;
+    safe fn record_lookup(proposed: u32, accepted: u32);
+    safe fn observe_rows(drafted: u32);
+    safe fn record_acceptance(drafted: u32, accepted: u32);
+    safe fn external_active() -> u32;
+    safe fn commit_external(keep: u32);
+    safe fn finish_round(drafted: u32, keep: u32, proposed: u32);
+    safe fn deliver_row(row: u32) -> u32;
+}
+
+pub fn decode_round(left: u32, depth: u32, cost: u32, adaptive: u32,
+                    adapted: u32, greedy: u32) -> u32 {
+    let mut requested = depth;
+    if cost == 1 {
+        requested = cost_depth(left);
+    } else {
+        if adaptive == 1 { requested = adaptive_depth(); }
+    }
+    let mut limit = left - 1;
+    if limit > depth { limit = depth; }
+    let proposed = propose_tokens(requested, available_depth(limit));
+    let rows = target_rows();
+    if adapted == 1 { project_adapter(greedy); } else { project_head(greedy); }
+    let keep = confirm_window();
+    let drafted = rows - 1;
+    if drafted > 0 {
+        let accepted = settle_rows(keep);
+        if proposed > 0 { record_lookup(proposed, accepted); }
+        else { observe_rows(drafted); }
+        record_acceptance(drafted, accepted);
+    }
+    if external_active() == 1 { commit_external(keep); }
+    finish_round(drafted, keep, proposed);
+    let mut row = 0;
+    while row < keep {
+        if deliver_row(row) == 0 { return 0; }
+        row = row + 1;
+    }
+    1
+}

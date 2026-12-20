@@ -1,0 +1,26 @@
+unsafe extern "Rattle" {
+    safe fn bind_graph();
+    safe fn replay_graph() -> u32;
+    safe fn overlap_ple();
+    safe fn run_stack() -> u32;
+    safe fn count_fused();
+    safe fn save_graph(hidden: u32);
+    safe fn advance_offset();
+}
+
+pub fn model_pass(width: u32, record: u32, reuse: u32) -> u32 {
+    if record == 1 {
+        bind_graph();
+        if reuse == 1 {
+            let result = replay_graph();
+            advance_offset();
+            return result;
+        }
+    }
+    if width >= 32 { overlap_ple(); }
+    let hidden = run_stack();
+    if width <= 4 { count_fused(); }
+    if record == 1 { save_graph(hidden); }
+    advance_offset();
+    hidden
+}

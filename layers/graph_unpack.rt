@@ -1,0 +1,25 @@
+unsafe extern "Rattle" {
+    safe fn publish_slot(index: u32, output: u32);
+    safe fn publish_windows(begin: u32, end: u32);
+    safe fn publish_history(begin: u32, end: u32);
+}
+
+pub fn graph_unpack(slots: u32, verifying: u32, windows: u32, width: u32, outputs: u32) {
+    let mut i = 0;
+    while i < slots {
+        publish_slot(i, i + 1);
+        i = i + 1;
+    }
+    if verifying == 1 {
+        let mut next = slots + 1;
+        publish_windows(next, next + windows);
+        next = next + windows;
+        if width > 1 {
+            while next < outputs {
+                let end = next + (width - 1);
+                publish_history(next, end);
+                next = end;
+            }
+        }
+    }
+}
