@@ -54,3 +54,18 @@ pub fn flag_or(value: MaybeFlag, fallback: bool) -> bool {
 }
 
 pub fn widen_signed(n: i8) -> i64 { n as i64 }
+
+pub struct Marker {}
+pub struct Marked { pub marker: Marker, pub point: Point<u32> }
+pub fn marker() -> Marker { Marker {} }
+pub fn marked_sum(m: Marker, row: u32, col: u32) -> u32 {
+    let record = Marked { marker: m, point: to_point(row, col) };
+    from_point(record.point)
+}
+pub fn through_marker(row: u32, col: u32) -> u32 {
+    marked_sum(marker(), row, col)
+}
+pub enum MaybePoint { Missing, Present(Point<u32>) }
+pub fn point_or(p: MaybePoint, x: u32) -> u32 {
+    match p { MaybePoint::Present(point) => from_point(point), MaybePoint::Missing => x }
+}

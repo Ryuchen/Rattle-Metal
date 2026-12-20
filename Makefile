@@ -88,7 +88,7 @@ formal-layers: .build/check $(addprefix .build/,$(addsuffix .metal,$(filter-out 
 	@sh tests/layers.sh "$(MIR_DIR)"
 
 verify-layers: formal-layers
-	@for name in $(GATES); do cmp ".build/layers/$$name.h" "../Gabbro/src/gabbro/cpp/$$name.h" || exit 1; done
+	@for name in $(GATES) gdn_gate gdn_update rotate_heads; do cmp ".build/layers/$$name.h" "../Gabbro/src/gabbro/cpp/$$name.h" || exit 1; done
 	@for src in layers/*.rt; do name=$$(basename "$$src" .rt); cmp ".build/layers/$$name.inc" "../Gabbro/src/gabbro/cpp/rattle/$$name.inc" || exit 1; done
 
 COMPILER := compiler/scalar.py compiler/darwin.py compiler/Darwin.antt compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
@@ -173,6 +173,19 @@ examples:
 	$(ANTT) check --no-cache $(RATTLE)/antt/lib/native/src/OmegaExamples.antt
 
 BODIES ?= $(wildcard .build/bodies/*)
+COMPILER_BODIES ?= $(wildcard .build/compiler-bodies/*)
+.PHONY: bootstrap-compiler compare-compiler compiler-objects
+bootstrap-compiler: bootstrap-inputs
+	python3 -B compiler/stage0.py --compiler
+
+compare-compiler:
+	python3 -B tests/compare_mir.py --compiler "$(COMPILER_BODIES)" "$(LINUX_STAGE1)"
+
+compiler-objects:
+	python3 -B compiler/library.py "$(BODIES)" --compiler "$(COMPILER_BODIES)"
+	xcrun clang -arch arm64 -Wall -Wextra -Werror tests/compiler.c .build/compiler/library.o -o .build/test-compiler
+	.build/test-compiler
+
 .PHONY: std-objects compare-std
 compare-std:
 	python3 -B tests/compare_mir.py "$(BODIES)" "$(LINUX_STAGE1)"

@@ -152,7 +152,7 @@ python3 -B compiler/arm64.py -c state/*.rt -o .build/arm64-state.o
 The command-line entry point takes `u32` arguments and returns one `u32`. Object mode exports C ABI symbols named `rattle_<function>`. The caller supplies external callbacks.
 
 - **Inputs.** The reference frontend handles `.rt`. The [binary decoder](compiler/packed.py) checks the header, section checksums, and type depth of `.mir` files from the pinned compiler. Both paths share the [specializer](compiler/specialize.py).
-- **Layout.** Nested integer aggregates up to 16 bytes use one or two registers. Larger aggregates pass by address, with caller-provided return storage in `x8`. Supported enum layouts include sparse tags, overlapping payloads, explicit alignment, and field order. Some two-variant enums can encode the empty case with an unused Boolean value or a null function pointer.
+- **Layout.** Empty marker structs consume no argument registers. Nested integer aggregates up to 16 bytes use one or two registers. Larger aggregates pass by address, with caller-provided return storage in `x8`. Supported enum layouts include sparse tags, overlapping payloads, explicit alignment, and field order. Some two-variant enums can encode the empty case with an unused Boolean value or a null function pointer.
 - **Calls.** The backend specializes concrete types and trait implementations. It supports associated return types, indirect calls, and method tables. Dynamic generic calls require a single table constructed in the caller and a finite set of implementations that can be specialized in advance.
 - **Limits.** Calls use up to eight argument registers. Stack frames have 16-byte alignment and up to 4,080 bytes of local slots. Stack arguments, floating-point aggregates, associated constants, and arbitrary external type tables remain unsupported.
 
@@ -169,7 +169,7 @@ The [upstream bootstrap](https://github.com/anthropics/rattle/blob/3237c1496bb75
 | Matching MIR definitions | 27,488 |
 | Matching skipped items and reasons | 146 |
 
-Of the 17,455 function definitions, the Darwin backend emitted **1,112 ARM64 entry points**, deferred 7,179 generic templates for specialization, and could not compile 9,164 functions. Common obstacles include implicit enum layouts, empty aggregates, and unsupported MIR expressions. The object test checks the exported symbols and calls [six core functions](tests/library.c). Most emitted functions have yet to be exercised individually.
+Of the 17,455 function definitions, the Darwin backend emitted **1,141 ARM64 entry points**, deferred 7,179 generic templates for specialization, and could not compile 9,135 functions. Common obstacles include unsupported enum layouts and MIR expressions. The object test checks the exported symbols and calls [six core functions](tests/library.c). Most emitted functions have yet to be exercised individually.
 
 ### Reproduce the standard library checks
 
@@ -199,6 +199,21 @@ PASS 31672 items, 27488 MIR definitions, 146 identical skips
 ```
 
 If you have multiple translation caches, pass `BODIES=.build/bodies/<digest>` to `make compare-std` and `make std-objects` to select one.
+
+### Translate the first compiler packages on Darwin
+
+After the standard library translation, copy `Crate_encoding` and the numbered `Mir` files through the end of `base` into the same Linux reference directory. The comparison reads the package boundaries from `Crate_std_lemmas` and `Crate_encoding`. The translation and object build use the local sources and Darwin caches.
+
+```sh
+make bootstrap-compiler
+make compare-compiler LINUX_STAGE1=/path/to/bootstrap.work
+make compiler-objects
+```
+
+The frontend translated `std_lemmas`, `goal_lemmas`, `limits`, and `base` in six batches. All 698 items matched Linux across 719 MIR definitions with no skips. Of the 531 function definitions, the Darwin backend emitted 295 ARM64 entry points, deferred 62 generic templates, and could not compile 174 functions. The [native test](tests/compiler.c) links the Mach-O object and calls five functions from `CompilationConfig` and `ItemId`.
+
+Use `COMPILER_BODIES=.build/compiler-bodies/<digest>` to select a specific translation for comparison or compilation. The object and JSON report are in `.build/compiler/`. The source and skip lists include the seven standard library packages used to resolve dependencies. Function counts cover only the four compiler packages. Building a self-hosted Darwin compiler still requires the remaining packages and broader MIR support.
+
 
 ### Use MIR from the upstream compiler
 
@@ -256,7 +271,9 @@ make model MODEL=/path/to/qwen4
 
 ### Generate the Qwen4 layer plans
 
-The [layer programs](layers) describe the projection layouts, PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The two gate kernels also have Rattle sources, [GDN activation](kernels/gdn_activation.rt) and [attention output](kernels/gate_heads.rt).
+The ten [layer programs](layers) describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. [The stack](layers/stack.rt) runs all 40 Qwen4 layers, including five DFlash taps. [The restore plan](layers/restore.rt) rolls the PLE window and 30 GDN states back to the accepted prefix.
+
+Five Metal kernels use the same packed MIR workflow. They implement [GDN activation](kernels/gdn_activation.rt), [recurrent updates and checkpoints](kernels/gdn_update.rt), [normalization and gating](kernels/gdn_gate.rt), [rotary embeddings](kernels/rotate_heads.rt), and [attention output gating](kernels/gate_heads.rt).
 
 Start with a trusted Linux Stage 5 build at the pinned revision. Run the following command from this repository on Linux, passing the upstream directory that contains `build/rattle`.
 
@@ -277,12 +294,12 @@ The first target compares the exported sources with the checkout and produces th
 | Output | How it is used |
 | --- | --- |
 | `*.inc` | Gabbro includes these plans inside its weight loader and session methods. An external operation consumes or produces a tensor, a group of tensors, a scalar, or a cache update. The generator binds each opaque `u32` handle to a C++ local of the corresponding type. |
-| `*.o` | The Darwin backend emits a Mach-O object for each plan. [The dispatch test](tests/layers.cpp) links the GDN, attention and outer layer objects with C callbacks. It checks recurrence, cache writes, attention path selection and graph replay. |
-| `gate_heads.h` and `gdn_activation.h` | The Metal backend emits kernels from packed MIR. The GPU suite runs the source and the offline library, including the packed-MIR history kernel, against CPU cases. |
+| `*.o` | The Darwin backend emits a Mach-O object for each plan. [The dispatch test](tests/layers.cpp) links the layout, stack, layer, GDN, attention, and restore objects with C callbacks. It checks layer order, DFlash taps, submissions, cache writes, path selection, graph replay, and checkpoint indices. |
+| Five kernel headers | The Metal backend emits kernels from packed MIR. The GPU suite runs the source and the offline library, including the packed-MIR history kernel, against CPU cases. |
 
-`verify-layers` adds a byte comparison with the checked-in plans under Gabbro's `src/gabbro/cpp/rattle/` and the two gate headers under `src/gabbro/cpp/`. When updating those files, copy the matching outputs from `.build/layers/` before running the comparison. Gabbro builds from the checked-in files without a Linux toolchain.
+`verify-layers` adds a byte comparison with the checked-in plans under Gabbro's `src/gabbro/cpp/rattle/` and the five kernel headers under `src/gabbro/cpp/`. When updating those files, copy the matching outputs from `.build/layers/` before running the comparison. Gabbro builds from the checked-in files without a Linux toolchain.
 
-Gabbro uses the C++ plans for inference. It owns tensor storage, buffer lifetimes, native projection and recurrence primitives, attention implementations, and command submission. Its model checks compare the first GDN and attention layers at prefill and through three decode steps. The checks include valid cache rows, PLE history, replay counts, and reconstruction of each layer from individual operations. The ARM64 callback test checks control flow with scalar handles. Neither path establishes a proof of floating-point equivalence.
+Gabbro uses the C++ plans for inference and owns tensor storage, projections, the optimized long-prompt GDN path, attention implementations, and command submission. Its model checks reconstruct each layer during a 128-token prefill and trace all 30 GDN and 10 attention layers through three single-token steps and two passes at each verification width (2, 3, and 4). They cover valid cache rows, PLE history, 160 graph captures, and 200 replays. The ARM64 callback test checks control flow with scalar handles. Neither test proves floating-point equivalence.
 
 ### Replay a mask graph
 

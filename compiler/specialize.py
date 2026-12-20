@@ -66,12 +66,15 @@ class Layout:
     counts: tuple[int, ...] = ()
     guards: dict[int, tuple[tuple[int, int], ...]] = field(default_factory=dict)
     niches: dict[int, tuple[int, int, str]] = field(default_factory=dict)
+    may_have_niche: bool = False
 
 
 def shape_of(kind, layouts):
     if kind in SCALARS:
         width = max(1, WIDTH[kind] // 8)
-        return Layout(width, width, [(0, kind)], {})
+        return Layout(
+            width, width, [(0, kind)], {}, may_have_niche=kind in ("ptr", "bool")
+        )
     if kind not in layouts:
         raise ValueError(f"unknown layout {kind}")
     return layouts[kind]
@@ -101,20 +104,25 @@ def layout(declaration, variants, layouts):
                 raise ValueError("explicit discriminants on a niche")
             tag = "u8"
             niches[0] = (empty, 2, "u8") if payload == ["bool"] else (empty, 0, "ptr")
+    children_by_case = [[shape_of(ty, layouts) for ty in case] for case in variants]
+    nested_niche = any(
+        child.may_have_niche for case in children_by_case for child in case
+    )
     if tag == "auto" and len(variants) > 1:
-        if any(
-            ty in ("ptr", "bool") or ty in layouts
-            for fields in variants
-            for ty in fields
-        ):
+        if nested_niche:
             raise ValueError("implicit niche layout")
         room = min(
-            (shape_of(v[o[0]], layouts).align for v, o in zip(variants, orders) if v),
-            default=1,
+            (
+                next(
+                    (case[i].align for i in order if case[i].size or case[i].align > 1),
+                    32,
+                )
+                for case, order in zip(children_by_case, orders)
+            )
         )
-        width = next(
-            n for n in (1, 2, 4, 8) if n >= room and len(variants) <= 1 << (8 * n)
-        )
+        width = next(n for n in (1, 2, 4, 8) if len(variants) <= 1 << (8 * n))
+        if room <= 16:
+            width = max(width, min(room, 8))
         tag = "u" + str(width * 8)
     if tag not in ("auto", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"):
         raise ValueError("unsupported enum tag")
@@ -139,7 +147,7 @@ def layout(declaration, variants, layouts):
         leaves.append((0, tag))
     for variant, (fields, order) in enumerate(zip(variants, orders)):
         end = WIDTH[tag] // 8 if tags and 0 not in niches else 0
-        children = [shape_of(ty, layouts) for ty in fields]
+        children = children_by_case[variant]
         offsets = {}
         for i in order:
             child = children[i]
@@ -166,8 +174,6 @@ def layout(declaration, variants, layouts):
                     ty,
                     slice(start + region.start, start + region.stop),
                 )
-    if not size:
-        raise ValueError("empty aggregate")
     return Layout(
         (size + align - 1) & -align,
         align,
@@ -177,6 +183,7 @@ def layout(declaration, variants, layouts):
         tuple(map(len, variants)),
         guards,
         niches,
+        bool(tags) or nested_niche,
     )
 
 

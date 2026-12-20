@@ -1,0 +1,26 @@
+unsafe extern "Rattle" {
+    safe fn has_ple(i: u32) -> u32;
+    safe fn is_attention(i: u32) -> u32;
+    safe fn restore_ple(window: u32, first: u32, count: u32);
+    safe fn restore_conv(i: u32, previous: u32, rows: u32, keep: u32);
+    safe fn restore_delta(i: u32, layer: u32, checkpoint: u32);
+}
+
+pub fn restore(depth: u32, keep: u32, first_row: u32, checkpoint: u32) {
+    let mut window = 0;
+    let mut layer = 0;
+    let mut i = 0;
+    while i < depth {
+        if has_ple(i) == 1 {
+            restore_ple(window, first_row, 9);
+            window = window + 1;
+        }
+        if is_attention(i) == 0 {
+            restore_conv(i, window, window + 1, keep);
+            restore_delta(i, layer, checkpoint);
+            window = window + 2;
+            layer = layer + 1;
+        }
+        i = i + 1;
+    }
+}

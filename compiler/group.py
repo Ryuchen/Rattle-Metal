@@ -30,6 +30,28 @@ BINARY = {
 }
 
 CALLS = {
+    "fused_multiply_add": ("f32 f32 f32 f32", "metal::fma({0}, {1}, {2})"),
+    "read_component": ("f32 u32", "float(x[{0}])"),
+    "frequency": ("f32 u32", "freq[{0}]"),
+    "as_float": ("f32 u32", "float({0})"),
+    "sine": ("f32 f32", "metal::fast::sin({0})"),
+    "cosine": ("f32 f32", "metal::fast::cos({0})"),
+    "write_component": ("unit u32 f32", "y[{0}] = half({1})"),
+    "read_delta": ("f32 u32", "float(y[{0}])"),
+    "read_gate": ("f32 u32", "float(z[{0}])"),
+    "read_norm": ("f32 u32", "float(weight[{0}])"),
+    "inverse_root": ("f32 f32", "precise::rsqrt({0})"),
+    "put_gated": ("unit u32 f32", "out[{0}] = half({1})"),
+    "initial_state": ("f32 u32", "initial[{0}]"),
+    "set_state": ("unit u32 f32", "local_state[{0}] = {1}"),
+    "state": ("f32 u32", "local_state[{0}]"),
+    "read_decay": ("f32 u32", "decay[{0}]"),
+    "read_beta": ("f32 u32", "float(beta[{0}])"),
+    "read_value": ("f32 u32", "float(v[{0}])"),
+    "read_key": ("f32 u32", "float(k[{0}])"),
+    "read_query": ("f32 u32", "float(q[{0}])"),
+    "write_state": ("unit u32 f32", "states[{0}] = {1}"),
+    "write_delta": ("unit u32 f32", "y[{0}] = half({1})"),
     "query_gate": ("f32 u32", "float(query[{0}])"),
     "sigmoid_tail": ("f32 f32", "float(1 / (1 + precise::exp(abs(half({0})))))"),
     "attended_value": ("f32 u32", "float(attended[{0}])"),
@@ -137,6 +159,27 @@ CACHE = """kernel void cache_rows(device const half* old, device const half* row
     constant uint& new_head_stride, constant uint& new_row_stride,
     uint3 gid [[thread_position_in_grid]], uint3 grid [[threads_per_grid]]) {
     uint x = gid.x, y = gid.y, head = gid.z, width = grid.x;"""
+
+ROTATE = """kernel void rotate_heads(device const half* x, device const float* freq,
+    device const uint& offset, device const uint& stride, device half* y,
+    uint lane [[thread_index_in_threadgroup]], uint3 group [[threadgroup_position_in_grid]],
+    uint3 size [[threads_per_threadgroup]], uint3 groups [[threadgroups_per_grid]]) {"""
+
+GDN_GATE = """kernel void gdn_gate(device const half* y, device const half* z,
+    device const half* weight, device half* out, uint3 pos [[thread_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]) {"""
+
+GDN_UPDATE = """kernel void gdn_update(device const half* q, device const half* k, device const half* v,
+    device const float* decay, device const half* beta, device const float* initial,
+#ifndef GDN_WINDOW
+    device const uint& count, device const uint& save,
+#endif
+    device half* y, device float* states, uint3 pos [[thread_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]) {
+#ifdef GDN_WINDOW
+    constexpr uint count = GDN_WINDOW, save = count > 1;
+#endif
+    float local_state[4];"""
 
 ACTIVATION = """kernel void gdn_activation(device const half* log_a, device const half* a,
     device const half* bias, device const half* b, device float* decay, device half* beta,
@@ -277,7 +320,17 @@ def body(
                 closing.add(end)
         elif op == "exit":
             depth = int(args[0])
-            if depth + 1 == len(stack):
+            if not reference:
+                if (
+                    depth != 1
+                    or len(stack) < 2
+                    or ops[stack[-1]] != ["loop"]
+                    or ops[stack[-2]] != ["block"]
+                    or ends[stack[-1]] + 1 != ends[stack[-2]]
+                ):
+                    raise ValueError("unsupported packed MIR exit")
+                emit("break;")
+            elif depth + 1 == len(stack):
                 finish(ops[-1][1])
             elif depth == 1 and ops[pc + 1] == ["end"]:
                 if ops[pc + 2] != ["unreachable"] and ops[pc + 2][-1] != "unit_0":
@@ -351,6 +404,12 @@ def main():
     src = args.source.read_bytes()
     kernel = args.source.stem
     entry, params = {
+        "gdn_gate": (GDN_GATE, ["token", "head", "lane"]),
+        "gdn_update": (GDN_UPDATE, ["head", "channel", "lane", "count", "save"]),
+        "rotate_heads": (
+            ROTATE,
+            ["col", "row", "head", "width", "tokens", "offset", "stride"],
+        ),
         "gdn_activation": (ACTIVATION, ["head", "row"]),
         "gate_heads": (GATE, ["head", "token", "count", "lane"]),
         "top_mask": (TOP, ["lane", "end", "stride"]),
@@ -378,7 +437,21 @@ def main():
         "select_eight": (ROUTER, ["row", "lane"]),
     }[kernel]
     declared = bindings(src.decode(), kernel, params)
-    if kernel == "gdn_activation":
+    if kernel == "gdn_gate":
+        params = ["pos.z", "pos.y", "lane"]
+    elif kernel == "gdn_update":
+        params = ["pos.z", "pos.y", "lane", "count", "save"]
+    elif kernel == "rotate_heads":
+        params = [
+            "lane",
+            "group.x",
+            "group.y",
+            "size.x",
+            "groups.x",
+            "offset",
+            "stride",
+        ]
+    elif kernel == "gdn_activation":
         params = ["pos.x", "pos.y"]
     elif kernel == "gate_heads":
         params = ["group.x", "group.y", "groups.y", "lane"]

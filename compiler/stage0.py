@@ -133,11 +133,9 @@ def compile_std(work: Path, crates: list[str], items: str):
     link(reference(ir), {}, ROOT / ".build/stdlib.o", "", True)
 
 
-def translate_library(work: Path, imports: str, scopes: list, digest: str):
+def translate_library(work: Path, imports: str, scopes: list, cache: Path, start=0):
     src = work / "src"
-    cache = ROOT / ".build/bodies" / digest
     cache.mkdir(parents=True, exist_ok=True)
-    start = 0
     skipped = []
     module = src / "Batches.antt"
     with (src / "Lib.antt").open("a") as out:
@@ -187,6 +185,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--std", action="store_true")
     mode.add_argument("--bodies", action="store_true")
+    mode.add_argument(
+        "--compiler",
+        action="store_true",
+        help="translate the first compiler crates through base",
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
         work = Path(tmp)
@@ -212,7 +215,7 @@ def main():
             evaluate(module, "Parsed", "parse_pieces [ " + ", ".join(batch) + " ]")
 
         manifest = ["core library/core/src/lib.rt"]
-        if args.std or args.bodies:
+        if args.std or args.bodies or args.compiler:
             manifest = (
                 (ROOT / ".build/bootstrap/bootstrap.crates").read_text().splitlines()
             )
@@ -282,13 +285,25 @@ def main():
             every = f"(then_named {every} {module})"
             items = f"(items_of {every} {module})"
             scopes.append((tuple(crates), items))
-            if name == "std":
+            if name == ("base" if args.compiler else "std"):
                 break
-        if args.std or args.bodies:
+        if args.compiler:
+            first = crates.index("Std") + 1
+            if crates[first:] != ["Std_lemmas", "Goal_lemmas", "Limits", "Base"]:
+                raise ValueError(f"unexpected compiler crates: {crates[first:]}")
+            header = (src / "Std_lemmas.antt").read_text()
+            start = int(
+                header.split("record {failures = []; count = ")[1].split(";")[0]
+            )
+            cache = ROOT / ".build/compiler-bodies" / inputs.hexdigest()
+            translate_library(work, imports, scopes[first:], cache, start)
+        elif args.std or args.bodies:
             if crates != ["Core", "Os", "Access", "Global", "Alloc", "Heap", "Std"]:
                 raise ValueError(f"unexpected standard library crates: {crates}")
             if args.bodies:
-                translate_library(work, imports, scopes, inputs.hexdigest())
+                translate_library(
+                    work, imports, scopes, ROOT / ".build/bodies" / inputs.hexdigest()
+                )
             else:
                 compile_std(work, crates, items)
         else:

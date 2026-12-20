@@ -10,7 +10,8 @@ by Gabbro from oMLX qwen35_moe_router.py.
 kernels/top_mask.rt adapts the radix selection algorithm from Gabbro qsa.h
 above to a single dispatch with direct mask writes and strided score reads.
 
-layers/*.rt, kernels/gdn_activation.rt, kernels/gate_heads.rt and their
+layers/*.rt, kernels/gdn_activation.rt, kernels/gdn_gate.rt,
+kernels/gdn_update.rt, kernels/rotate_heads.rt, kernels/gate_heads.rt and their
 bindings in compiler/group.py adapt Gabbro model.h, weights.h, gdn.h and
 attention_ops.h (Apache-2.0).
 Source: https://github.com/Ryuchen/Gabbro/tree/c0973430b98b05a6a06f4a8a1ae5f8275bcb4dfa/src/gabbro/cpp

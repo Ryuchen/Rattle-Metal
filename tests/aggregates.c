@@ -41,7 +41,15 @@ extern int64_t rattle_widen_signed(int8_t);
 extern uint32_t rattle_invoke_or(uint32_t (*callback)(uint32_t), uint32_t);
 static uint32_t add_two(uint32_t n) { return n + 2; }
 
+typedef struct { uint32_t tag; Point payload; } MaybePoint;
+extern uint32_t rattle_marked_sum(uint32_t, uint32_t);
+extern uint32_t rattle_through_marker(uint32_t, uint32_t);
+extern uint32_t rattle_point_or(MaybePoint, uint32_t);
 int main(void) {
+    assert(rattle_marked_sum(11, 31) == 42);
+    assert(rattle_through_marker(17, 19) == 36);
+    assert(rattle_point_or((MaybePoint){1, {7, 13}}, 31) == 20);
+    assert(rattle_point_or((MaybePoint){0, {7, 13}}, 31) == 31);
     assert(rattle_widen_signed(-128) == -128);
     assert(rattle_invoke_or(NULL, 19) == 19);
     assert(rattle_invoke_or(add_two, 19) == 21);

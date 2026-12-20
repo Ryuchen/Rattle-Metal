@@ -23,13 +23,15 @@ def export(work, source, cache):
     return saved.read_text()
 
 
-def batches(folder, work):
+def batches(folder, work, compiler=None):
     manifest = []
-    for path in folder.glob("*.antt"):
-        crate, start, end = path.stem.split("-")
-        manifest.append((int(start), int(end), crate, path))
-    if not manifest:
-        raise ValueError(f"no translated batches in {folder}")
+    for directory in [folder, compiler] if compiler else [folder]:
+        files = list(directory.glob("*.antt"))
+        if not files:
+            raise ValueError(f"no translated batches in {directory}")
+        for path in files:
+            crate, start, end = path.stem.split("-")
+            manifest.append((int(start), int(end), crate, path))
     prepare(work)
     src = work / "src"
     (src / "Lib.antt").write_text("pub mod Batch\npub mod Export\n")
@@ -45,18 +47,19 @@ value = definitions (no_items (record {max_type_depth = 128})
     digest = hashlib.sha256(
         module.read_bytes() + (ROOT / "compiler/src/Lib.antt").read_bytes()
     ).hexdigest()
-    cache = ROOT / ".build/library-ir" / folder.name / digest
-    cache.mkdir(exist_ok=True, parents=True)
     expected = 0
     for start, end, crate, path in sorted(manifest):
         if start != expected or start >= end:
             raise ValueError(f"noncontiguous batches at {path}")
         expected = end
         print(f"Export {crate} {start}..{end}", flush=True)
+        cache = ROOT / ".build/library-ir" / path.parent.name / digest
+        cache.mkdir(exist_ok=True, parents=True)
         yield path, export(work, path, cache)
 
 
-def compile_items(sources, work, output):
+def compile_items(sources, work, output, compiler=None):
+    roots = set()
     sections = []
     report = {
         "sources": [],
@@ -74,6 +77,8 @@ def compile_items(sources, work, output):
             if section.startswith(("static ", "thread ")):
                 report["data"].append(section)
             else:
+                if compiler and source.parent == compiler and section.startswith("fn "):
+                    roots.add(section.split(" ", 2)[1])
                 sections.append("|" + section)
     functions, structs, impls = declarations("".join(sections))
     if len(functions) != sum(section.startswith("|fn ") for section in sections):
@@ -86,6 +91,8 @@ def compile_items(sources, work, output):
     units = {}
     type_ids = {}
     for ident, fn in functions.items():
+        if compiler and ident not in roots:
+            continue
         if fn.arity:
             report["templates"].append(ident)
             continue
@@ -130,10 +137,17 @@ def compile_items(sources, work, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
-    folder = parser.parse_args().folder.resolve(strict=True)
+    parser.add_argument("--compiler", type=Path)
+    args = parser.parse_args()
+    folder = args.folder.resolve(strict=True)
+    compiler = args.compiler.resolve(strict=True) if args.compiler else None
+    output = ROOT / ".build"
+    if compiler:
+        output = output / "compiler"
+        output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
         work = Path(tmp)
-        compile_items(batches(folder, work), work, ROOT / ".build")
+        compile_items(batches(folder, work, compiler), work, output, compiler)
 
 
 if __name__ == "__main__":

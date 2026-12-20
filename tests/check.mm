@@ -173,6 +173,62 @@ void check_gates(GPU& gpu) {
     puts("PASS GDN decay and beta, Attention gate and head layout");
 }
 
+void check_layer_kernels(GPU& gpu) {
+    for (unsigned width : {128, 256}) {
+        vector<Half> x(3 * 2 * width);
+        vector<float> freq(32);
+        freq[4] = 0x1.111aeep-3f;
+        unsigned i = 4 * width;
+        x[i + 4] = -0x1.3p+1f;
+        x[i + 36] = -0x1.06cp+1f;
+        x[i + 79] = 7;
+        auto y = gpu.output(x.size() * sizeof(Half));
+        gpu.run(@"rotate_heads", {3, 2, 1}, width,
+                {gpu.input(x), gpu.input(freq), gpu.scalar(62), gpu.scalar(4), y});
+        auto out = static_cast<Half*>(y.contents);
+        if (out[i + 36] != 0x1.1e4p-2f || out[i + 79] != 7 || out[36] != 0)
+            throw runtime_error("RoPE fused rounding or head offset mismatch");
+    }
+    constexpr unsigned count = 3, heads = 32, width = 128, row = heads * width;
+    vector<Half> q(count * row / 2), k(q.size()), v(count * row);
+    vector<float> decay(count * heads, 0.5f), initial(row * width);
+    vector<Half> beta(count * heads, 0.5f), expected(v.size());
+    vector<float> history(count * initial.size());
+    for (unsigned i = 0; i < q.size(); i += width) q[i + 5] = k[i + 5] = 1;
+    for (unsigned i = 0; i < row; ++i) {
+        float state = int(i % 7) - 3;
+        initial[i * width + 5] = state;
+        for (unsigned t = 0; t < count; ++t) {
+            unsigned j = t * row + i;
+            v[j] = int(j % 17) - 8;
+            state = 0.25f * state + 0.5f * v[j];
+            expected[j] = state;
+            history[j * width + 5] = state;
+        }
+    }
+    for (unsigned save : {0, 1}) {
+        auto output = gpu.output(v.size() * sizeof(Half));
+        auto states = gpu.output((save ? history.size() : initial.size()) * sizeof(float));
+        gpu.run(@"gdn_update", {1, 32, 32}, 32,
+                {gpu.input(q), gpu.input(k), gpu.input(v), gpu.input(decay), gpu.input(beta),
+                 gpu.input(initial), gpu.scalar(count), gpu.scalar(save), output, states}, {}, 4);
+        compare("GDN update", output, expected);
+        if (save) compare("GDN checkpoints", states, history);
+        else compare("GDN last state", states, vector<float>(history.end() - initial.size(), history.end()));
+    }
+    vector<Half> delta(count * row), z(delta.size()), weights(width), gated(delta.size());
+    for (unsigned i = 0; i < width; ++i) weights[i] = (i % 9) / 8.0f;
+    for (unsigned i = 0; i < delta.size(); ++i) {
+        delta[i] = (i / width) % 2 ? -2 : 2;
+        gated[i] = delta[i] * weights[i % width] / 4;
+    }
+    auto output = gpu.output(delta.size() * sizeof(Half));
+    gpu.run(@"gdn_gate", {1, 2, count}, 32,
+            {gpu.input(delta), gpu.input(z), gpu.input(weights), output}, {}, 16);
+    compare("GDN normalization and gate", output, gated);
+    puts("PASS RoPE rounding and strides, GDN recurrence, checkpoints and normalization");
+}
+
 int main(int argc, char** argv) {
     @autoreleasepool {
         try {
@@ -191,11 +247,13 @@ int main(int argc, char** argv) {
                 check_rollback(device);
             };
             check(gpu);
-            for (int i = 1; i < argc; ++i) {
+            bool layers = argc > 1 && string(argv[1]) == "--layers";
+            for (int i = layers ? 2 : 1; i < argc; ++i) {
                 printf("Generated kernels: %s\n", argv[i]);
                 GPU generated([NSString stringWithUTF8String:argv[i]]);
                 check(generated);
                 check_gates(generated);
+                if (layers) check_layer_kernels(generated);
             }
         } catch (const exception& error) {
             fprintf(stderr, "FAIL %s\n", error.what());

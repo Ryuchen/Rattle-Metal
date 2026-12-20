@@ -4,7 +4,48 @@
 static unsigned front, hidden, state, captured, restored, finished;
 static unsigned convolution, checkpoint, next_state, kv_writes;
 
+static unsigned visits, taps, submissions, conv_rows, delta_rows, ple_rows;
 extern "C" {
+unsigned rattle_layout(unsigned);
+unsigned rattle_stack(unsigned, unsigned, unsigned, unsigned, unsigned);
+void rattle_restore(unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_gdn_layout(unsigned input, unsigned qkv, unsigned z, unsigned gates, unsigned ple) {
+    assert(input == 2048 && qkv == 8192 && z == 4096 && gates == 32);
+    return 1 + 2 * ple;
+}
+unsigned rattle_attention_layout(unsigned input, unsigned q, unsigned kv, unsigned index,
+                                 unsigned output, unsigned flash) {
+    assert(input == 2048 && q == 8192 && kv == 512 && index == 640 && output == 4096);
+    return 4 * flash;
+}
+unsigned rattle_has_ple(unsigned i) { return (rattle_layout(i) >> 1) & 1; }
+unsigned rattle_is_attention(unsigned i) { return !(rattle_layout(i) & 1); }
+unsigned rattle_flash_tap(unsigned i) { return rattle_layout(i) >> 2; }
+unsigned rattle_inject_ple(unsigned i, unsigned h) {
+    assert(i == 1 && h == 1);
+    return h + 100;
+}
+unsigned rattle_run_layer(unsigned i, unsigned h) {
+    assert(i == visits++ && h == (i == 0 ? 0 : 100 + i));
+    assert(rattle_is_attention(i) == (i % 4 == 3));
+    return h + 1;
+}
+void rattle_capture_hidden(unsigned h) { assert(h == 120 + 4 * taps++); }
+void rattle_submit(unsigned h) { assert(h == 104 + 4 * submissions++); }
+void rattle_restore_ple(unsigned window, unsigned first, unsigned count) {
+    assert(window == 2 && first == 2 && count == 9);
+    ++ple_rows;
+}
+void rattle_restore_conv(unsigned i, unsigned previous, unsigned rows, unsigned keep) {
+    assert(i == conv_rows + conv_rows / 3 && keep == 2);
+    assert(previous == 2 * conv_rows + (conv_rows != 0) && rows == previous + 1);
+    ++conv_rows;
+}
+void rattle_restore_delta(unsigned i, unsigned layer, unsigned index) {
+    assert(layer == delta_rows && i == layer + layer / 3 && index == 1);
+    ++delta_rows;
+}
+
 unsigned rattle_layer(unsigned, unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_gdn(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_attention(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
@@ -80,6 +121,15 @@ void rattle_finish() { ++finished; }
 }
 
 int main() {
+    assert(rattle_stack(0, 40, 128, 0, 1) == 140);
+    assert(visits == 40 && submissions == 10 && taps == 5);
+    visits = 0;
+    assert(rattle_stack(0, 40, 4, 1, 0) == 140);
+    assert(visits == 40 && submissions == 10 && taps == 5);
+    rattle_restore(40, 2, 2, 1);
+    assert(conv_rows == 30 && delta_rows == 30 && ple_rows == 1);
+    puts("PASS ARM64 Qwen4 stack, DFlash taps and 30 GDN checkpoint restores");
+
     assert(rattle_layer(2, 1, 0, 0, 0) == 1362);
     assert(finished == 1 && !captured && !state);
     assert(rattle_layer(2, 0, 0, 0, 0) == 93);

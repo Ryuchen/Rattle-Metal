@@ -1,0 +1,57 @@
+unsafe extern "Rattle" {
+    safe fn fused_multiply_add(a: f32, b: f32, c: f32) -> f32;
+    safe fn initial_state(i: u32) -> f32;
+    safe fn set_state(j: u32, x: f32);
+    safe fn state(j: u32) -> f32;
+    safe fn read_decay(h: u32) -> f32;
+    safe fn read_beta(h: u32) -> f32;
+    safe fn read_value(i: u32) -> f32;
+    safe fn read_key(i: u32) -> f32;
+    safe fn read_query(i: u32) -> f32;
+    safe fn sum_float(x: f32) -> f32;
+    safe fn write_state(i: u32, x: f32);
+    safe fn write_delta(i: u32, x: f32);
+}
+
+pub fn gdn_update(head: u32, channel: u32, lane: u32, count: u32, save: u32) {
+    let base = (head * 128 + channel) * 128 + 4 * lane;
+    let mut j = 0;
+    while j < 4 {
+        set_state(j, initial_state(base + j));
+        j = j + 1;
+    }
+    let mut t = 0;
+    while t < count {
+        let h = t * 32 + head;
+        let value = h * 128 + channel;
+        let key = (h / 2) * 128 + lane * 4;
+        let mut dot = 0.0f32;
+        j = 0;
+        while j < 4 {
+            let decayed = state(j) * read_decay(h);
+            set_state(j, decayed);
+            dot = fused_multiply_add(decayed, read_key(key + j), dot);
+            j = j + 1;
+        }
+        let delta = (read_value(value) - sum_float(dot)) * read_beta(h);
+        let mut output = 0.0f32;
+        j = 0;
+        while j < 4 {
+            let next = fused_multiply_add(delta, read_key(key + j), state(j));
+            set_state(j, next);
+            output = fused_multiply_add(next, read_query(key + j), output);
+            if save == 1 { write_state(t * 524288 + base + j, next); }
+            j = j + 1;
+        }
+        let total = sum_float(output);
+        if lane == 0 { write_delta(value, total); }
+        t = t + 1;
+    }
+    if save == 0 {
+        j = 0;
+        while j < 4 {
+            write_state(base + j, state(j));
+            j = j + 1;
+        }
+    }
+}

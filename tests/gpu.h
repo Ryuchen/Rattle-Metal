@@ -55,13 +55,13 @@ struct GPU {
     }
 
     void run(NSString *name, MTLSize groups, unsigned threads, const vector<Binding>& buffers,
-             initializer_list<unsigned> constants = {}) {
+             initializer_list<unsigned> constants = {}, unsigned height = 1) {
         NSError *error = nil;
         auto fn = [library newFunctionWithName:name];
         if (!fn) throw runtime_error(string("Missing shader: ") + name.UTF8String);
         auto pipeline = [device newComputePipelineStateWithFunction:fn error:&error];
         if (!pipeline) throw runtime_error(error.localizedDescription.UTF8String);
-        if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < threads)
+        if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < threads * height)
             throw runtime_error(string("Unsupported thread layout: ") + name.UTF8String);
         auto command = [queue commandBuffer];
         auto encoder = [command computeCommandEncoder];
@@ -70,7 +70,7 @@ struct GPU {
         unsigned slot = 0;
         for (auto buf : buffers) [encoder setBuffer:buf.buffer offset:buf.offset atIndex:slot++];
         for (auto value : constants) [encoder setBytes:&value length:sizeof(value) atIndex:slot++];
-        [encoder dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+        [encoder dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(threads, height, 1)];
         [encoder endEncoding];
         [command commit];
         [command waitUntilCompleted];

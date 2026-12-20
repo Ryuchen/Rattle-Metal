@@ -1,13 +1,17 @@
 unsafe extern "Rattle" {
-    safe fn gdn_layout(input: u32, qkv: u32, z: u32, gates: u32);
-    safe fn attention_layout(input: u32, query: u32, kv: u32, index: u32, output: u32);
+    safe fn gdn_layout(input: u32, qkv: u32, z: u32, gates: u32, ple: u32) -> u32;
+    safe fn attention_layout(input: u32, query: u32, kv: u32, index: u32, output: u32, flash: u32) -> u32;
 }
 
-pub fn layout(layer_id: u32, eight_bit: u32) -> u32 {
+pub fn layout(layer_id: u32) -> u32 {
     if layer_id % 4 == 3 {
-        attention_layout(2048, 16 * 512, 2 * 256, 512 + 128, 16 * 256);
-        return 0;
+        let mut flash = 0;
+        if layer_id >= 19 {
+            if layer_id <= 35 { flash = 1; }
+        }
+        return attention_layout(2048, 16 * 512, 2 * 256, 512 + 128, 16 * 256, flash);
     }
-    gdn_layout(2048, 8192, 32 * 128, 32);
-    eight_bit
+    let mut ple = 0;
+    if layer_id == 1 { ple = 1; }
+    gdn_layout(2048, 8192, 32 * 128, 32, ple)
 }
