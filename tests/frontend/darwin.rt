@@ -1,0 +1,20 @@
+unsafe extern "Rattle" {
+    safe fn page_size() -> u32;
+    safe fn map_scratch(size: usize) -> usize;
+    safe fn release_scratch(address: usize) -> u32;
+    safe fn block_col(block: u32, lane: u32) -> u32;
+}
+
+pub fn probe(n: u32) -> u32 {
+    let bytes = page_size();
+    let address = map_scratch(bytes as usize);
+    if address < 1usize { return 0; }
+    let mut total = bytes;
+    let mut i = 0u32;
+    while i < n {
+        total = total + block_col(i, 1);
+        i = i + 1;
+    }
+    if release_scratch(address) == 0 { return 0; }
+    total
+}

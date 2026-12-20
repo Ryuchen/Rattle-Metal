@@ -146,14 +146,19 @@ def bindings(
     if "".join(header.split()) != ",".join(f"{name}:u32" for name in params):
         raise ValueError("unexpected entry parameters")
     declared = set()
+    for name, types, returns in externs(source):
+        if name not in calls or [returns, *types] != calls[name][0].split():
+            raise ValueError(f"unsupported external signature for {name}")
+        declared.add(name)
+    return declared
+
+
+def externs(source: str):
     for name, args, returns in re.findall(
         r"safe\s+fn\s+(\w+)\s*\(([^()]*)\)\s*(?:->\s*(\w+))?\s*;", source
     ):
         types = [arg.split(":")[1].strip() for arg in args.split(",") if arg.strip()]
-        if name not in calls or [returns or "unit", *types] != calls[name][0].split():
-            raise ValueError(f"unsupported external signature for {name}")
-        declared.add(name)
-    return declared
+        yield name, tuple(types), returns or "unit"
 
 
 def body(

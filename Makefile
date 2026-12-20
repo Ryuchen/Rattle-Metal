@@ -4,7 +4,7 @@ ANTT := .local/antt
 RATTLE := .local/rattle
 REV := 3237c1496bb7566637d2bacf51c67d8c984d4e56
 
-check: proofs metal frontend scalar profiles mask group generated state-check
+check: proofs metal frontend scalar profiles mask group generated state-check arm64
 
 profiles:
 	python3 -B tests/test_decode_profile.py
@@ -84,12 +84,30 @@ offline: .build/check .build/operators.metallib .build/group .build/top_mask.met
 
 COMPILER := compiler/scalar.py compiler/darwin.py compiler/Darwin.antt compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
 
-.PHONY: state-check
+.PHONY: arm64 formal-arm64 state-check
+arm64: .build/darwin
+	.build/darwin
+	PYTHONPATH=compiler python3 -B tests/test_arm64.py
+
+.build/darwin: tests/darwin.c runtime/darwin.c runtime/darwin.h
+	@mkdir -p .build
+	xcrun clang -std=c11 -arch arm64 -Wall -Wextra -Werror -O2 -Iruntime tests/darwin.c runtime/darwin.c -o $@
+
+formal-arm64:
+	@test -n "$(filter %.mir,$(MIR))" && test -f "$(MIR)" || { echo "Set MIR to the qsa.mir from rattle mir"; exit 1; }
+	python3 -B compiler/arm64.py --entry block_col "$(MIR)" -o .build/formal-qsa
+	test "$$(.build/formal-qsa 127 3)" = 511
+	test "$$(.build/formal-qsa 0 0)" = 0
+
 state-check: .build/state
 	.build/state
 
-.build/state: tests/state.cpp .build/rattle_state.h
-	xcrun clang++ -std=c++20 -O2 -Wall -Wextra -arch arm64 -I.build $< -o $@
+ARM64 := compiler/arm64.py compiler/packed.py compiler/group.py $(COMPILER)
+.build/arm64-state.o: $(wildcard state/*.rt) $(ARM64)
+	python3 -B compiler/arm64.py -c $(filter %.rt,$^) -o $@
+
+.build/state: tests/state.cpp .build/rattle_state.h .build/arm64-state.o
+	xcrun clang++ -std=c++20 -O2 -Wall -Wextra -arch arm64 -I.build $< .build/arm64-state.o -o $@
 
 .build/rattle_state.h: $(wildcard state/*.rt) compiler/state.py compiler/group.py $(COMPILER)
 	@mkdir -p .build
