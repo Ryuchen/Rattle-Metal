@@ -2,6 +2,8 @@
 
 在 Apple Silicon 上开发和验证 Metal 算子。用 Rattle 的 [AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt) 检查手写的整数性质，再把同一组输入交给 CPU 参考实现和真实 GPU，逐元素比较结果。
 
+[实施路线](ROADMAP.md)涵盖原生编译器移植、算子生成、Gabbro 状态与模型迁移，以及各阶段的验收条件。
+
 ## 在这台 M1 Max 上运行
 
 在项目根目录执行 `make check`。本机已备好 ARM64 版 AnTT 和上游示例，可以离线运行，无需 Gabbro、模型权重或 Python 环境。
