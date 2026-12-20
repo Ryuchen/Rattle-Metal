@@ -1,4 +1,4 @@
-.PHONY: check proofs negative metal examples setup frontend scalar offline profiles mask model
+.PHONY: check proofs negative metal examples setup frontend scalar offline profiles mask replay model
 CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -fobjc-arc -framework Foundation -framework Metal
 ANTT := .local/antt
 RATTLE := .local/rattle
@@ -28,8 +28,11 @@ frontend:
 scalar: .build/scalar .build/qsa.metal
 	.build/scalar .build/qsa.metal
 
+replay: .build/mask.metal
+	@sh tests/model.sh
+
 model: .build/mask.metal
-	@sh tests/model.sh "$(MODEL)"
+	@sh tests/model.sh "$(or $(MODEL),$(error Set MODEL to the Qwen4 model directory))"
 
 mask: .build/mask
 	.build/mask .build/mask.metal

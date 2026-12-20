@@ -18,7 +18,8 @@
 | `make scalar` | 从 QSA 列索引函数生成 C++ 和 Metal 共用的函数，在 ARM64 和 GPU 上对照 |
 | `make mask` | 生成并检查完整 QSA 掩码，对照手写 CPU、生成 CPU、原版 Metal 和生成 Metal |
 | `make offline` | 使用 Xcode Metal Toolchain 编译并运行列索引和掩码的离线库，独立于 `make check` |
-| `make model MODEL=/path/to/model` | 需要已构建的同级 Gabbro 和 Qwen4 权重，在临时测试构建中跑两个会话，独立于 `make check` |
+| `make replay` | 使用同级 Gabbro 的原生图回放和张量视图，需先构建 Gabbro，无需模型权重 |
+| `make model MODEL=/path/to/model` | 先执行回放用例，再用 Qwen4 对照两个会话的掩码子图和后续解码，独立于 `make check` |
 | `make profiles` | 验证解码记录统计，拒绝缺步或 token 不一致的记录 |
 
 首轮实验保存在本机的 `.local/first-run/`，包括 QSA 正反例、Metal 源码、可执行文件和日志。可运行 `.local/first-run/mask` 和 `.local/antt check --no-cache .local/first-run/qsa/src` 复查。原始记录和本地工具不进入 Git。
@@ -68,7 +69,17 @@ make offline
 
 [生成模板](compiler/mask.in)约定按行连续存放候选块，输出切片的长度检查由宿主在调度前完成。CPU 还会检查长行块索引的范围和唯一性，真实模型沿用 Gabbro 的 Top-512 输入约束。[对照测试](tests/mask.mm)对 52 组输入分别使用紧凑布局和额外 13 字节的行跨度，核对输入输出非零偏移、输出保护区和填充内容，并在提交 GPU 命令前检查偏移对齐、容量和重叠。
 
-**真实模型**　先在同级 Gabbro 运行 `make build`。[测试脚本](tests/model.sh)仅修改 Gabbro 头文件的临时副本。[模型测试](tests/model.cpp)在 `block_mask` 创建 `native::Dispatch` 时应用生成的网格、线程数和绑定顺序，在编码时按流水线对象计数。两个独立会话先预填 2048 个 token，再输入 7 个 token 命中稠密掩码路径，最后续算一步。比较原版和生成版的调度次数、7 行隐藏状态和下一步全部 logits。未命中目标内核时测试失败。Gabbro 源码和服务二进制保持不变。
+### 在 Gabbro 中回放
+
+先在同级 Gabbro 运行 `make build`，然后在 Rattle-Metal 根目录执行 `make replay` 或 `make model MODEL=/path/to/model`。[构建脚本](tests/model.sh)仅修改临时目录里的头文件副本。两个目标都在真实 Metal 设备上运行。
+
+[MaskReplay](integration/gabbro_mask.h) 把生成的调度和绑定交给 `native::Plan`，用 Gabbro 的 `replay::Graph` 保留最近一次执行计划。块索引张量和起始位置在每次调用时重新绑定。输入形状或输出行跨度变化时重新建图，返回的布尔张量形状为 `[1, 1, rows, stride]`。
+
+输入是每行 512 个 `uint32` 的二维张量。适配器按元素计算切片起点与跨度，按字节校验底层缓冲区偏移。连续切片直接使用原缓冲区。带行间填充或转置的视图在每次绑定前通过 `gbr::contiguous` 整理为连续输入，转换开销由调用方承担。输出由 Gabbro 分配，支持下游切片读取。
+
+[回放测试](tests/model.cpp)先丢弃一次未执行的结果，再切换输入位置和布局，跨越 2048 分界点。逐字节核对完整输出、裁剪视图和原输入，检查越界视图在调度前被拒绝。行数和输出跨度分别变化时各重建一次图。
+
+真实模型测试将原版和生成版放在独立会话里。先预填 2048 个 token，再输入 7 个 token 走稠密掩码。候选版在多个注意力层之间复用掩码子图，在编码命令时按流水线对象计数。随后逐个输入 5 个 token，核对全部 logits 和整模型回放次数。单 token 解码走分区索引路径，掩码子图复用和整模型解码回放分别计数。
 
 **验证边界**　参考前端使用含 `Copy` 和简化 `MutSlice` 的最小 core，仍带有 x86-64 目标假设。契约检查仅支持无符号整数、比较、蕴含和正整数常量除法，最多 64 条路径。需要信任 MIR 导出、契约翻译、AnTT 原生扩展及平台编译器。当前生成器只支持上述 QSA 签名、定长查找、单行线程组和连续输出。参数名和类型由驱动读取并与 MIR 核对，线程组宽度取自常量列步长。`--check` 的证明目标只覆盖 `visible`。扫描、GPU 绑定与整张掩码靠结构检查和执行对照验收。上游正式编译器的借用检查、完整契约检查和 Darwin 自举仍待移植。
 

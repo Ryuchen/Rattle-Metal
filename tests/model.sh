@@ -1,20 +1,22 @@
 #!/bin/sh
 set -eu
-model=${1:?Set MODEL to the Qwen4 model directory}
 g=../Gabbro
 dir=$g/.dev/cpp
 tmp=$(mktemp -d "$PWD/.build/model.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cp -R "$g/src/gabbro/cpp" "$tmp/cpp"
-sed -i '' '/^inline A block_mask(/,/^}/s/^ *\({mask,.*}\)$/        mask_dispatch(\1,top,offset)/' "$tmp/cpp/qsa.h"
+sed -i '' '/static auto mask=qsa_library().pipeline("causal_mask");/a\
+    if (replacement) return replacement->run(top, offset, offset + top.shape(0));\
+    expected_mask = mask.get();
+' "$tmp/cpp/qsa.h"
 sed -i '' '/encoder.set_compute_pipeline_state(step.kernel.get());/i\
             record_pipeline(step.kernel.get());
 ' "$tmp/cpp/metal_plan.h"
 cp "$dir"/gabbro_*.metallib "$tmp/"
 /usr/bin/clang++ -O2 -std=c++20 -arch arm64 -mcpu=apple-m1 -D_METAL_ -DACCELERATE_NEW_LAPACK \
     -isystem "$dir/json-c/include" -isystem "$dir/include" -isystem "$dir/include/metal_cpp" \
-    -I.build -I"$tmp/cpp" -I"$g/kernels/include" -I"$g/kernels/attention/csrc" -I"$g/kernels/quant_matmul/csrc" \
+    -I.build -Iintegration -I"$tmp/cpp" -I"$g/kernels/include" -I"$g/kernels/attention/csrc" -I"$g/kernels/quant_matmul/csrc" \
     "$tmp/cpp/metal_runtime.cpp" tests/model.cpp "$g/kernels/quant_matmul/csrc/ane/ane_hybrid.mm" \
     -Wl,-dead_strip -framework Accelerate -framework Foundation -framework Metal -framework IOKit \
     -framework IOSurface "$dir/json-c/lib/libjson-c.a" -o "$tmp/model"
-"$tmp/model" "$model" .build/mask.metal
+"$tmp/model" .build/mask.metal "$@"
