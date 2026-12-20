@@ -274,7 +274,7 @@ make model MODEL=/path/to/qwen4
 
 ### Generate the Qwen4 layer plans
 
-The 36 model programs in `Gabbro/engine/layers` describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The stack runs all 40 Qwen4 layers, including five DFlash taps. The restore plan rolls the PLE window and 30 GDN states back to the accepted prefix.
+The 37 model programs in `Gabbro/engine/layers` describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The stack runs all 40 Qwen4 layers, including five DFlash taps. The restore plan rolls the PLE window and 30 GDN states back to the accepted prefix.
 
 The prefill plan resumes from a cached prefix, separates the final prompt row, and schedules checkpoint saves and the first token. If the caller stops on that token, the plan returns before seeding the next draft. The proposal window bounds speculation by the verification partition and chooses between prompt lookup, MTP, and an external draft. The draft chain publishes the pending MTP state on a lookup hit and stops expanding guesses at a turn boundary.
 
@@ -285,6 +285,8 @@ The draft plan schedules MTP input projection, attention, expert routing, and re
 The sampling plan selects forced, constrained, greedy, or stochastic draws and applies top-k, min-p, and top-p in order. Gabbro owns the probability calculations and random stream. The generation window stops at the first mismatch. Only tokens through that row update the thinking budget and penalty counts.
 
 During graph capture, Gabbro records the final read of each temporary. The slot selector chooses the smallest suitable block whose last read precedes a retained Metal barrier. Inputs, constants, scratch space, and returned tensors stay separate.
+
+The draft vocabulary plan keeps the standard shortlist when a rejected proposal is corrected by an in-range token without adapters. Target verification always uses the full vocabulary.
 
 The GEMM plan selects tile dimensions, grid size, and thread count for quantized prefill, FP16, and grouped experts. The HC plan schedules two down-projection rows per SIMD group for single-token decoding and four for verification. Each up-projection group shares activations across 128 outputs.
 
@@ -325,7 +327,7 @@ make -C ../Gabbro check-all MODEL=/path/to/qwen4
 
 `make engine` in Gabbro checks the backend and shared sources against `engine/toolchain.sha256` and rejects stale MIR sources. It emits `rattle/plans.s`, declarations, callback bindings, `rattle/decode.h` and ten kernel headers under `src/gabbro/cpp/`. A normal Gabbro build verifies the checked-in artifacts and assembles the plans locally without a sibling checkout.
 
-The service and model checks link the same 41 Darwin ARM64 functions. Scalar calls use the C ABI. Other calls carry a context, a scalar argument array and a callback. The host maps opaque handles to typed, invocation-local slots using `engine/handles.json`. If a callback throws, the plan exits immediately and the host rethrows the exception. The host owns tensor storage, probability calculations, the random stream, and command submission.
+The service and model checks link the same 42 Darwin ARM64 functions. Scalar calls use the C ABI. Other calls carry a context, a scalar argument array and a callback. The host maps opaque handles to typed, invocation-local slots using `engine/handles.json`. If a callback throws, the plan exits immediately and the host rethrows the exception. The host owns tensor storage, probability calculations, the random stream, and command submission.
 
 `make formal-layers` runs the [ARM64 dispatch cases](tests/layers.cpp) and tests Metal source and offline libraries. `make verify-layers` also compares the generated files byte for byte with Gabbro. Gabbro's model checks reconstruct all 40 layers during prefill and check cache state, single-token decoding, verification widths two through four, 160 graph captures and 200 replays. These checks do not prove floating-point equivalence.
 

@@ -112,6 +112,10 @@ using Result=float;
 using Result=half;
 #endif
 struct Eight {half4 lo, hi;};
+inline Eight read_input(device const half* x, bool valid) {
+    if (!valid) return {half4(0),half4(0)};
+    return {*(device const half4*)x, *(device const half4*)(x+4)};
+}
 inline Eight read_eight(device const uchar* packed, uint index, bool valid
 #if BITS!=16
     , device const half* scales, device const half* biases
@@ -119,8 +123,7 @@ inline Eight read_eight(device const uchar* packed, uint index, bool valid
 ) {
     auto src=packed+(index/8)*BITS;
 #if BITS==16
-    if (!valid) return {half4(0),half4(0)};
-    return {*(device const half4*)src, *(device const half4*)(src+8)};
+    return read_input((device const half*)src,valid);
 #else
     float scale=scales[index/GROUP],bias=biases[index/GROUP];
     #if BITS==3
@@ -162,10 +165,6 @@ inline void stage_pair(threadgroup half* p, Eight pair) {
     *(threadgroup half4*)p=pair.lo;
     *(threadgroup half4*)(p+4)=pair.hi;
 }
-inline void stage_input(threadgroup half* p, device const half* x, bool valid) {
-    *(threadgroup half4*)p=valid?*(device const half4*)x:half4(0);
-    *(threadgroup half4*)(p+4)=valid?*(device const half4*)(x+4):half4(0);
-}
 inline simdgroup_half8x8 half_tile(threadgroup const half* p, uint stride) {
     simdgroup_half8x8 tile;
     tile.thread_elements()[0]=p[0];
@@ -191,10 +190,10 @@ inline Products tile_mma(simdgroup_half8x8 a, WeightTiles b, Products acc) {
     for (uint i=0; i<panels; ++i) acc.v[i]=tile_mma(a,b.v[i],acc.v[i]);
     return acc;
 }
-inline void store_product(device Result* output, uint index, uint cols, Products acc, uint lane) {
+inline void store_product(device Result* output, uint index, uint column, uint cols, Products acc, uint lane) {
     output[index]=Result(acc.v[0].thread_elements()[lane]);
     #if GEMM_TILE==64
-    if (index%cols+32<cols) output[index+32]=Result(acc.v[1].thread_elements()[lane]);
+    if (column+32<cols) output[index+32]=Result(acc.v[1].thread_elements()[lane]);
     #endif
 }
 kernel void prompt_gemm(device const half* x,device const uchar* packed,
@@ -242,15 +241,13 @@ GEMM_OPS = {
     "read_eight": ("u32 u32 bool", "READ8({0}, {1})"),
     "stage_weights": ("unit u32 u32", "stage_pair(rhs+{0}, {1})"),
     # Quantized splits span whole 32/64/128-element groups. Only FP16 can end mid-tile.
-    "stage_input": (
-        "unit u32 u32 bool",
-        "stage_input(lhs+{0}, x+{1}, BITS!=16 || {2})",
-    ),
+    "read_input": ("u32 u32 bool", "read_input(x+{0}, BITS!=16 || {1})"),
+    "stage_input": ("unit u32 u32", "stage_pair(lhs+{0}, {1})"),
     "left": ("u32 u32", "half_tile(lhs+{0}, 1)"),
     "right": ("u32 u32", "load_weights(rhs+{0})"),
     "store_element": (
-        "unit u32 u32 u32",
-        "store_product(output, {0}, d.n, {1}, {2})",
+        "unit u32 u32 u32 u32",
+        "store_product(output, {0}, {1}, d.n, {2}, {3})",
     ),
 }
 
