@@ -274,7 +274,7 @@ make model MODEL=/path/to/qwen4
 
 ### Generate the Qwen4 layer plans
 
-The 37 model programs in `Gabbro/engine/layers` describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The stack runs all 40 Qwen4 layers, including five DFlash taps. The restore plan rolls the PLE window and 30 GDN states back to the accepted prefix.
+The 44 model programs in `Gabbro/engine/layers` describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The stack runs all 40 Qwen4 layers, including five DFlash taps. The restore plan rolls the PLE window and 30 GDN states back to the accepted prefix.
 
 The prefill plan resumes from a cached prefix, separates the final prompt row, and schedules checkpoint saves and the first token. If the caller stops on that token, the plan returns before seeding the next draft. The proposal window bounds speculation by the verification partition and chooses between prompt lookup, MTP, and an external draft. The draft chain publishes the pending MTP state on a lookup hit and stops expanding guesses at a turn boundary.
 
@@ -285,6 +285,12 @@ The draft plan schedules MTP input projection, attention, expert routing, and re
 The sampling plan selects forced, constrained, greedy, or stochastic draws and applies top-k, min-p, and top-p in order. Gabbro owns the probability calculations and random stream. The generation window stops at the first mismatch. Only tokens through that row update the thinking budget and penalty counts.
 
 During graph capture, Gabbro records the final read of each temporary. The slot selector chooses the smallest suitable block whose last read precedes a retained Metal barrier. Inputs, constants, scratch space, and returned tensors stay separate.
+
+The depth plans price each legal verification window against serial decoding. Prompt matching can still find a continuation when the cost policy pauses model proposals. Stochastic decoding projects the target scores without computing an unused argmax.
+
+The GDN projection shares a single affine dispatch across one to four rows. Multi-row verification writes the final state and retains keys, decay and FP32 update factors. On a rejection, the recovery kernel reconstructs the accepted prefix from the original state in the same arithmetic order. Text attention combines RMS normalization and rotary embedding while preserving the intermediate half rounding.
+
+Grouped expert routing builds tile ranges directly from the route histogram. The grouped gate and up projections reuse an input tile and write only the gated result. Decode can apply the expert residual before storing the four hidden streams.
 
 The draft vocabulary plan keeps the standard shortlist when a rejected proposal is corrected by an in-range token without adapters. Target verification always uses the full vocabulary.
 
@@ -305,7 +311,7 @@ The [Metal generator](compiler/group.py) turns single-use MIR loop guards into l
 
 Gabbro supplies the packed or plain KV readers and buffer bindings. The [standalone fixture](tests/tiles.metal) selects 3-bit weights and plain KV. The [GPU checks](tests/check.mm) run both source and offline libraries. Gabbro's model suite checks more weight formats, grouped expert routing, strided V, and packed KV.
 
-The 54 Metal bodies cover embeddings, PLE, HC normalization and projections, quantized affine operations, dense products, GDN preparation, QSA, attention, MoE routing and expert execution. The [fragment generator](compiler/fragments.py) maps typed operations to Metal loads, stores, SIMD reductions and matrix instructions. Gabbro supplies kernel signatures, device bindings and runtime specialization. Test the composed kernels through Gabbro with real weights.
+The 57 Metal bodies cover embeddings, PLE, HC normalization and projections, quantized affine operations, dense products, GDN preparation, QSA, attention, MoE routing and expert execution. The [fragment generator](compiler/fragments.py) maps typed operations to Metal loads, stores, SIMD reductions and matrix instructions. Gabbro supplies kernel signatures, device bindings and runtime specialization. Test the composed kernels through Gabbro with real weights.
 
 Radix selection shares one cutoff and compaction algorithm across direct, local and merge dispatches. Equal scores favor later blocks. Partition indexing packs four-token blocks into 16-bit entries. Split attention reads the actual KV strides and publishes partial results and normalization statistics for the merge.
 
@@ -327,7 +333,7 @@ make -C ../Gabbro check-all MODEL=/path/to/qwen4
 
 `make engine` in Gabbro checks the backend and shared sources against `engine/toolchain.sha256` and rejects stale MIR sources. It emits `rattle/plans.s`, declarations, callback bindings, `rattle/decode.h` and ten kernel headers under `src/gabbro/cpp/`. A normal Gabbro build verifies the checked-in artifacts and assembles the plans locally without a sibling checkout.
 
-The service and model checks link the same 42 Darwin ARM64 functions. Scalar calls use the C ABI. Other calls carry a context, a scalar argument array and a callback. The host maps opaque handles to typed, invocation-local slots using `engine/handles.json`. If a callback throws, the plan exits immediately and the host rethrows the exception. The host owns tensor storage, probability calculations, the random stream, and command submission.
+The service and model checks link the same 49 Darwin ARM64 functions. Scalar calls use the C ABI. Other calls carry a context, a scalar argument array and a callback. The host maps opaque handles to typed, invocation-local slots using `engine/handles.json`. If a callback throws, the plan exits immediately and the host rethrows the exception. The host owns tensor storage, probability calculations, the random stream, and command submission.
 
 `make formal-layers` runs the [ARM64 dispatch cases](tests/layers.cpp) and tests Metal source and offline libraries. `make verify-layers` also compares the generated files byte for byte with Gabbro. Gabbro's model checks reconstruct all 40 layers during prefill and check cache state, single-token decoding, verification widths two through four, 160 graph captures and 200 replays. These checks do not prove floating-point equivalence.
 

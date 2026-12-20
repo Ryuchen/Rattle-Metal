@@ -269,9 +269,8 @@ unsigned rattle_norm_gate(unsigned result, unsigned inputs) { return result * in
 unsigned rattle_output_step(unsigned result) { return result + 1; }
 unsigned rattle_output_prompt(unsigned result) { return result + 2; }
 
-unsigned rattle_norm_query(unsigned q) { return q + 10; }
-unsigned rattle_norm_key(unsigned k) { return k + 20; }
-unsigned rattle_rope(unsigned x) { return x + 20; }
+unsigned rattle_rotary_query(unsigned q) { return q + 30; }
+unsigned rattle_rotary_key(unsigned k) { return k + 40; }
 unsigned rattle_value_heads(unsigned v) { return v + 30; }
 unsigned rattle_append_keys(unsigned k) { ++kv_writes; return k + 100; }
 unsigned rattle_append_values(unsigned v) { ++kv_writes; return v + 100; }
@@ -315,7 +314,7 @@ unsigned rattle_mixed_scale(unsigned x) { return x + 2; }
 unsigned rattle_bound_scale() { return front + 1; }
 unsigned rattle_residual(unsigned h, unsigned branch, unsigned scale) { return h + branch * scale; }
 unsigned rattle_mix_mlp(unsigned h) { return h + 4; }
-unsigned rattle_run_experts(unsigned x) { return x - 1; }
+unsigned rattle_expert_output(unsigned h, unsigned x) { return rattle_residual(h, x - 1, rattle_mixed_scale(x)); }
 void rattle_capture_body(unsigned h, unsigned linear) { captured = h + linear; }
 void rattle_finish() { ++finished; }
 }
@@ -387,9 +386,12 @@ int main() {
     events.clear();
     assert(rattle_proposal_window(3, 0, 3, 1, 0, 0, 0, 0) == 0);
     assert(rattle_proposal_window(3, 3, 3, 1, 0, 0, 0, 1) == 0);
-    assert(events == Trace({"defer", "lookup 3", "merge", "mtp", "extend 31 at 0"}) && guesses == 2);
+    assert(events == Trace({"lookup 3", "defer", "lookup 3", "merge", "mtp", "extend 31 at 0"}) && guesses == 2);
     events.clear();
     lookup_result = 2;
+    assert(rattle_proposal_window(3, 0, 3, 1, 0, 1, 0, 1) == 2);
+    assert(events == Trace({"lookup 3", "merge", "mtp", "publish"}) && guesses == 2);
+    events.clear();
     assert(rattle_proposal_window(3, 1, 3, 0, 0, 0, 0, 0) == 2);
     assert(events == Trace({"lookup 3", "mtp", "publish"}) && guesses == 2);
     events.clear();

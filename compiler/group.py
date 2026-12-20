@@ -53,6 +53,7 @@ CALLS = {
     "read_key": ("f32 u32", "float(k[{0}])"),
     "read_query": ("f32 u32", "float(q[{0}])"),
     "write_state": ("unit u32 f32", "states[{0}] = {1}"),
+    "save_factor": ("unit u32 f32", "factors[{0}] = {1}"),
     "write_delta": ("unit u32 f32", "y[{0}] = half({1})"),
     "query_gate": ("f32 u32", "float(query[{0}])"),
     "sigmoid_tail": ("f32 f32", "float(1 / (1 + precise::exp(abs(half({0})))))"),
@@ -174,12 +175,21 @@ GDN_GATE = """kernel void gdn_gate(device const half* y, device const half* z,
 GDN_UPDATE = """kernel void gdn_update(device const half* q, device const half* k, device const half* v,
     device const float* decay, device const half* beta, device const float* initial,
 #ifndef GDN_WINDOW
-    device const uint& count, device const uint& save,
+    device const uint& count, device const uint& checkpoint,
 #endif
-    device half* y, device float* states, uint3 pos [[thread_position_in_grid]],
+    device half* y, device float* states,
+#ifdef GDN_FACTORS
+    device float* factors,
+#endif
+    uint3 pos [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]) {
 #ifdef GDN_WINDOW
-    constexpr uint count = GDN_WINDOW, save = count > 1;
+    constexpr uint count = GDN_WINDOW, save = count > 1 ? 2 : 0;
+#else
+    uint save = checkpoint != 0;
+#endif
+#ifndef GDN_FACTORS
+    device float* factors = states;
 #endif
     float local_state[4];"""
 

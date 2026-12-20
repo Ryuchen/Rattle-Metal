@@ -47,9 +47,12 @@ FRAGMENTS = {
             "threads": "size.x",
             "row_stride": "uint(ROW)",
             "pitch": "uint(PITCH)",
+            "rotate": "uint(ROTATE)",
+            "offset": "offset",
         },
         "threadgroup float partial[2];",
         {
+            "shuffle": ("f32 f32 u32", "simd_shuffle_xor({0},ushort({1}))"),
             "input_at": ("f32 u32", "float(x[{0}])"),
             "scale_at": ("f32 u32", "float(scale[{0}])"),
             "put_norm": ("unit u32 f32", "y[{0}]=half({1})"),
@@ -917,34 +920,44 @@ FRAGMENTS = {
                 "acc[{0}][{1}]+=hc_qdot<width,BITS>(weights+{2},v[{0}],scales[{3}],biases[{3}],sum[{0}])",
             ),
             "accumulated": ("f32 u32 u32", "acc[{0}][{1}]"),
-            "put_logit": ("unit u32 f32", "logits[{0}]=half({1})"),
+            "put_logit": ("unit u32 f32", "store_projection({0}, {1})"),
         },
     ),
-    "gdn_projection": (
-        {"group": "group", "lane": "lane", "simd": "simd"},
-        "float acc[4]={}, v[8];",
+    "kv_read": (
+        {"i": "i", "packed": "uint(KV8)"},
+        "",
         {
-            "load_input": ("f32 u32", "hc_load_vector<half,8,8>(x+{0},v)"),
-            "add_row": (
-                "unit u32 u32 u32 f32",
-                "acc[{0}]+=hc_qdot<8,8>(weights+{1},v,scales[{2}],biases[{2}],{3})",
+            "read_quantized": (
+                "unit u32 u32",
+                "value=Value(reinterpret_cast<device const Code*>(row)[{0}/width])*row[{1}]",
             ),
-            "accumulated": ("f32 u32", "acc[{0}]"),
+            "read_half": ("unit u32", "value=reinterpret_cast<device const Value*>(row)[{0}/width]"),
+        },
+    ),
+    "recover_state": (
+        {"index": "index", "keep": "keep"},
+        "",
+        {"factor": ("f32 u32", "factors[{0}]")},
+    ),
+    "gdn_projection": (
+        {"index": "index"},
+        "",
+        {
+            "projected": ("f32", "value"),
             "write_qkv": ("unit u32 f32", "qkv[{0}]=half({1})"),
             "write_z": ("unit u32 f32", "z[{0}]=half({1})"),
             "write_a": ("unit u32 f32", "a[{0}]=half({1})"),
             "write_b": ("unit u32 f32", "b[{0}]=half({1})"),
         },
     ),
-    "route_blocks": (
-        {"expert": "expert", "count": "uint(M)"},
-        "threadgroup atomic_int local_count;",
+    "route_permutation": (
+        {"e": "e", "count": "uint(count)", "grouped": "uint(GROUPED)"},
+        "threadgroup atomic_uint cursor[256];\nthreadgroup uint totals[8];\nthreadgroup atomic_int local_count;",
         {
             "reset_count": (
                 "unit",
                 "atomic_store_explicit(&local_count,0,memory_order_relaxed)",
             ),
-            "expert_at": ("u32 u32", "indices[{0}]"),
             "reserve_block": (
                 "u32",
                 "uint(atomic_fetch_add_explicit(&local_count,1,memory_order_relaxed))",
@@ -954,12 +967,6 @@ FRAGMENTS = {
                 "unit",
                 "block_count[0]=atomic_load_explicit(&local_count,memory_order_relaxed)",
             ),
-        },
-    ),
-    "route_permutation": (
-        {"e": "e", "count": "uint(count)"},
-        "threadgroup atomic_uint cursor[256];\nthreadgroup uint totals[8];",
-        {
             "set_cursor": (
                 "unit u32 u32",
                 "atomic_store_explicit(&cursor[{0}],{1},memory_order_relaxed)",
@@ -1012,6 +1019,31 @@ FRAGMENTS = {
             "output": ("unit u32 u32 f32", "result[{0}][{1}]=half({2})"),
         },
     ),
+    "expert_inputs": (
+        {"bits": "uint(bits)"},
+        "",
+        {
+            "subtotal": ("unit u32 u32", "sum+=subtotal(x,{0},{1})"),
+            "scale": ("unit u32 u32", "a[{0}]=x[{0}]/float({1})"),
+            "coefficient": ("unit u32 u32 u32 u32", "coeff[{0}]=a[{1}]*float({2})/float({3})"),
+        },
+    ),
+    "expert_dot": (
+        {"bits": "uint(bits)"},
+        "",
+        {
+            "add_field": (
+                "unit u32 u32 u32",
+                "dot+=half(ushort(words[{0}] & {1}))*coeff[{2}]",
+            ),
+            "add_four": (
+                "unit u32 u32 u32 u32 u32",
+                "dot+=a[4*{0}]*float(words[{0}]&{1})+a[4*{0}+1]*float(words[{0}]&{2})"
+                "+a[4*{0}+2]*float(words[{0}]&{3})+a[4*{0}+3]*float(words[{0}]&{4})",
+            ),
+            "add_byte": ("unit u32", "dot+=a[{0}]*p[{0}]"),
+        },
+    ),
     "expert_rows": (
         {
             "xgroup": "tile.x",
@@ -1028,7 +1060,7 @@ FRAGMENTS = {
             "expert": ("u32 u32", "ids[{0}]"),
             "project_rows": (
                 "unit u32 u32 u32",
-                "project<BITS,64,false,half,K,4,0,float>(w,scales,biases,{0},w,scales,biases,0,x+{1},{2},acc)",
+                "project<BITS,64,half,K,4,0,float>(w,scales,biases,{0},w,scales,biases,0,x+{1},{2},acc)",
             ),
             "result": ("f32 u32", "acc[{0}]"),
         },
@@ -1064,17 +1096,20 @@ FRAGMENTS = {
             "lane": "thread_index_in_simdgroup",
             "rows": "uint(M)",
             "width": "uint(RPS)",
+            "inject": "uint(INJECT)",
         },
         "threadgroup T part[NPART * RPS];\nfloat result[RPS];",
         {
             "project_shared": (
                 "unit u32 u32 u32",
-                "sd::qmv_rows<T,KS,RPS,0>((device const uchar*)sd_w,sd_s,sd_b,{0},(device const uchar*)sd_w,sd_s,sd_b,{0},x+{1},{2},result)",
+                "project<8,128,T,KS,RPS,0>((device const uchar*)sd_w,sd_s,sd_b,{0},(device const uchar*)sd_w,sd_s,sd_b,{0},x+{1},{2},result)",
             ),
             "project_routed": (
                 "unit u32 u32 u32",
-                "rd::qmv_rows<T,K,RPS,0>((device const uchar*)w,scales,biases,{0},(device const uchar*)w,scales,biases,{0},x+{1},{2},result)",
+                "project<BITS,64,T,K,RPS,0>((device const uchar*)w,scales,biases,{0},(device const uchar*)w,scales,biases,{0},x+{1},{2},result)",
             ),
+            "hidden": ("f32 u32", "float(hidden[{0}])"),
+            "injection": ("f32 u32", "float(injection[{0}])"),
             "put_part": ("unit u32 f32", "part[{0}]=half({1})"),
             "result": ("f32 u32", "result[{0}]"),
             "part": ("f32 u32", "float(part[{0}])"),
@@ -1111,12 +1146,12 @@ FRAGMENTS = {
             "store_two": ("unit u32 u32", "swiglu_store<T,RPS>(result,y+{0},{1})"),
             "project_gate": (
                 "unit u32 u32",
-                "gt::qmv_rows<T,K,1,0>((device const uchar*)g_w,g_s,g_b,0,(device const uchar*)g_w,g_s,g_b,0,x+{0},{1},result)",
+                "project<8,64,T,K,1,0>((device const uchar*)g_w,g_s,g_b,0,(device const uchar*)g_w,g_s,g_b,0,x+{0},{1},result)",
             ),
             "result": ("f32 u32", "result[{0}]"),
             "project_shared": (
                 "unit u32 u32 u32",
-                "st::qmv_rows<T,K,RPS,RPS>((device const uchar*)sg_w,sg_s,sg_b,{0},(device const uchar*)su_w,su_s,su_b,{0},x+{1},{2},result)",
+                "project<8,128,T,K,RPS,RPS>((device const uchar*)sg_w,sg_s,sg_b,{0},(device const uchar*)su_w,su_s,su_b,{0},x+{1},{2},result)",
             ),
             "sum_bits": ("u32 u32", "simd_sum({0})"),
             "count_bits": ("u32 u32", "popcount({0})"),
@@ -1124,7 +1159,7 @@ FRAGMENTS = {
             "trailing_zeroes": ("u32 u32", "ctz({0})"),
             "project_pair": (
                 "unit u32 u32 u32 u32",
-                "rt::qmv_rows<T,K,1,1>((device const uchar*)w,scales,biases,{0},(device const uchar*)w,scales,biases,{0}+NI,x+{1},{2},pair,x+{3})",
+                "project<BITS,64,T,K,1,1>((device const uchar*)w,scales,biases,{0},(device const uchar*)w,scales,biases,{0}+NI,x+{1},{2},pair,x+{3})",
             ),
             "select_pair": (
                 "unit u32",
@@ -1132,7 +1167,7 @@ FRAGMENTS = {
             ),
             "project_routed": (
                 "unit u32 u32 u32",
-                "rt::qmv_rows<T,K,RPS,RPS>((device const uchar*)w,scales,biases,{0},(device const uchar*)w,scales,biases,{0}+NI,x+{1},{2},result)",
+                "project<BITS,64,T,K,RPS,RPS>((device const uchar*)w,scales,biases,{0},(device const uchar*)w,scales,biases,{0}+NI,x+{1},{2},result)",
             ),
         },
     ),
