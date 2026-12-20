@@ -14,6 +14,8 @@ static Trace events;
 static unsigned lookup_result, proceed = 1, guesses;
 using std::to_string;
 extern "C" {
+unsigned rattle_decode_window(unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_dense_parts(unsigned, unsigned, unsigned);
 unsigned rattle_decode_round(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_cost_depth(unsigned left) { return left - 1; }
 unsigned rattle_adaptive_depth() { return 3; }
@@ -319,6 +321,14 @@ void rattle_finish() { ++finished; }
 }
 
 int main() {
+    assert(rattle_decode_window(63, 64, 1, 0) == 0);
+    assert(rattle_decode_window(64, 64, 1, 0) == 1);
+    assert(rattle_decode_window(64, 64, 4, 0) == 0);
+    assert(rattle_decode_window(64, 64, 4, 1) == 1);
+    assert(rattle_decode_window(64, 64, 5, 1) == 0);
+    assert(rattle_dense_parts(32, 32, 64) == 1);
+    assert(rattle_dense_parts(32, 32, 144) == 16);
+    assert(rattle_dense_parts(32, 32, 2048) == 32);
     proceed = 0;
     assert(rattle_decode_round(3, 4, 0, 1, 1, 0) == 0);
     assert(events == Trace({"request 3/2", "adapter 0", "settle", "observe 2", "accept 1/2",

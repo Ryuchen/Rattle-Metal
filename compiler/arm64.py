@@ -101,7 +101,7 @@ def reference(ir: str) -> list[Function]:
     return specialize(*declarations(ir))
 
 
-def assembly(fn: Function, signatures: dict, statics=()) -> str:
+def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> str:
     if any(
         ty not in WIDTH and i not in fn.aggregates for i, ty in enumerate(fn.params)
     ):
@@ -318,8 +318,7 @@ def assembly(fn: Function, signatures: dict, statics=()) -> str:
         if pages:
             emit(f"sub x{reg}, x{reg}, #{pages}, lsl #12")
 
-    def arguments(params, operands=None):
-        position = 0
+    def arguments(params, operands=None, position=0):
         for i, kind in enumerate(params):
             value = operands[i] if operands is not None else f"v{i}"
             if kind == "unit":
@@ -345,7 +344,16 @@ def assembly(fn: Function, signatures: dict, statics=()) -> str:
 
     if fn.result not in SCALARS | {"unit"}:
         emit(f"str x8, {slot('return_address')}")
-    arguments(fn.params)
+    if callbacks:
+        if set(fn.params) - {"u32"} or fn.result not in {"u32", "unit"}:
+            raise ValueError("plan arguments must use the u32 handle ABI")
+        emit(f"str x0, {slot('context')}")
+        emit(f"str x2, {slot('callback')}")
+        for i, kind in enumerate(fn.params):
+            emit(f"ldr w9, [x1, #{4 * i}]")
+            put(str(i), kind)
+    else:
+        arguments(fn.params)
     for pc, (op, *args) in enumerate(fn.steps):
         label = f"L_{fn.name}_{pc}"
         if op in ("block", "loop"):
@@ -628,6 +636,20 @@ def assembly(fn: Function, signatures: dict, statics=()) -> str:
             params, result = signatures[name]
             if len(params) != len(operands):
                 raise ValueError("invalid call arity")
+            if callbacks and pc in callbacks:
+                if set(params) - {"u32"} or result not in {"unit", "u32"}:
+                    raise ValueError("invalid plan callback signature")
+                arguments(params, operands, 2)
+                for i in range(len(params) + 2, 8):
+                    emit(f"mov w{i}, wzr")
+                emit(f"ldr x0, {slot('context')}")
+                emit(f"mov w1, #{callbacks[pc]}")
+                emit(f"ldr x16, {slot('callback')}")
+                emit("blr x16")
+                # Bit 32 signals a pending host exception. Never unwind through the plan.
+                emit(f"tbnz x0, #32, L_{fn.name}_return")
+                put(dst, result, 0)
+                continue
             arguments(params, operands)
             aggregate = result not in SCALARS | {"unit"}
             if aggregate:

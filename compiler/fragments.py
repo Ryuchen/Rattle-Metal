@@ -1139,9 +1139,9 @@ FRAGMENTS = {
 }
 
 
-def generate(folder: Path):
+def generate(folder: Path, source_dir: Path):
     lines = ["#pragma once", "namespace rattle {"]
-    sources = sorted(Path("kernels/decode").glob("*.rt"))
+    sources = sorted(source_dir.glob("*.rt"))
     if {path.stem for path in sources} != FRAGMENTS.keys():
         raise ValueError("decode sources and fragment bindings differ")
     for source in sources:
@@ -1167,4 +1167,6 @@ def generate(folder: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("mir", type=Path)
-    print(generate(parser.parse_args().mir))
+    parser.add_argument("sources", type=Path)
+    args = parser.parse_args()
+    print(generate(args.mir, args.sources))

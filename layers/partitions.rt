@@ -1,8 +1,0 @@
-pub fn partitions(len: u32) -> u32 {
-    if len < 1024 { return 0; }
-    if len == 1024 { return 64; }
-    if len <= 8192 { return 128; }
-    if len <= 32768 { return 256; }
-    if len <= 65536 { return 512; }
-    1024
-}

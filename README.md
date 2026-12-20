@@ -270,69 +270,64 @@ make benchmark
 make model MODEL=/path/to/qwen4
 ```
 
-`make headers` writes six operator headers and `rattle_state.h` under `.build/`. `make verify-header` compares them byte for byte with `../Gabbro/src/gabbro/cpp/`. Neither command modifies Gabbro. Only `make model` requires weights.
+`make headers` writes five standalone operator headers under `.build/`. `make verify-header` compares them byte for byte with `../Gabbro/src/gabbro/cpp/`. Neither command modifies Gabbro. Only `make model` requires weights.
 
 ### Generate the Qwen4 layer plans
 
-The 30 [layer programs](layers) describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. [The stack](layers/stack.rt) runs all 40 Qwen4 layers, including five DFlash taps. [The restore plan](layers/restore.rt) rolls the PLE window and 30 GDN states back to the accepted prefix.
+The 36 model programs in `Gabbro/engine/layers` describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The stack runs all 40 Qwen4 layers, including five DFlash taps. The restore plan rolls the PLE window and 30 GDN states back to the accepted prefix.
 
-The [prefill plan](layers/prefill.rt) resumes from a cached prefix, separates the final prompt row, and schedules checkpoint saves and the first token. If the caller stops on that token, the plan returns before seeding the next draft. The [proposal window](layers/proposal_window.rt) bounds speculation by the verification partition and chooses between prompt lookup, MTP, and an external draft. The [draft chain](layers/draft_chain.rt) publishes the pending MTP state on a lookup hit and stops expanding guesses at a turn boundary.
+The prefill plan resumes from a cached prefix, separates the final prompt row, and schedules checkpoint saves and the first token. If the caller stops on that token, the plan returns before seeding the next draft. The proposal window bounds speculation by the verification partition and chooses between prompt lookup, MTP, and an external draft. The draft chain publishes the pending MTP state on a lookup hit and stops expanding guesses at a turn boundary.
 
-The [decode round](layers/decode_round.rt) settles drafts before delivering accepted rows. [Model execution](layers/model_pass.rt) coordinates capture and replay with [state bindings](layers/graph_slots.rt), [buffer dependencies](layers/graph_fence.rt) and [output ranges](layers/graph_unpack.rt). The [attention](layers/attention_dispatch.rt) and [router](layers/router_layout.rt) plans select dispatch dimensions and scratch space.
+The decode round settles drafts before delivering accepted rows. Model execution coordinates capture and replay with state bindings, buffer dependencies and output ranges. The attention and router plans select dispatch dimensions and scratch space.
 
-The [draft plan](layers/draft.rt) schedules MTP input projection, attention, expert routing, and residuals. It selects the short-window path only for text without adapters, with at most four rows reaching or crossing the end of the prompt. The [graph plan](layers/graph_action.rt) chooses eager execution, capture, or replay for a given window. Replay requires matching KV capacity, attention partition count, and sparse mode. [Partition selection](layers/partitions.rt) also limits the [verification depth](layers/verification_depth.rt) so a window never changes the reduction order of an earlier row.
+The draft plan schedules MTP input projection, attention, expert routing, and residuals. It selects the short-window path only for text without adapters, with at most four rows reaching or crossing the end of the prompt. The graph plan chooses eager execution, capture, or replay for a given window. Replay requires matching KV capacity, attention partition count, and sparse mode. Partition selection also limits the verification depth so a window never changes the reduction order of an earlier row.
 
-The [sampling plan](layers/sample_token.rt) selects forced, constrained, greedy, or stochastic draws and applies top-k, min-p, and top-p in order. Gabbro owns the probability calculations and random stream. The [generation window](layers/generation_window.rt) stops at the first mismatch. Only tokens through that row update [the thinking budget and penalty counts](layers/confirm_token.rt).
+The sampling plan selects forced, constrained, greedy, or stochastic draws and applies top-k, min-p, and top-p in order. Gabbro owns the probability calculations and random stream. The generation window stops at the first mismatch. Only tokens through that row update the thinking budget and penalty counts.
 
-During graph capture, Gabbro records the final read of each temporary. The [slot selector](layers/graph_slot.rt) chooses the smallest suitable block whose last read precedes a retained Metal barrier. Inputs, constants, scratch space, and returned tensors stay separate.
+During graph capture, Gabbro records the final read of each temporary. The slot selector chooses the smallest suitable block whose last read precedes a retained Metal barrier. Inputs, constants, scratch space, and returned tensors stay separate.
 
-The [GEMM plan](layers/gemm_layout.rt) selects tile dimensions, grid size, and thread count for quantized prefill, FP16, and grouped experts. The [HC plan](layers/mix_layout.rt) schedules two down-projection rows per SIMD group for single-token decoding and four for verification. Each up-projection group shares activations across 128 outputs.
+The GEMM plan selects tile dimensions, grid size, and thread count for quantized prefill, FP16, and grouped experts. The HC plan schedules two down-projection rows per SIMD group for single-token decoding and four for verification. Each up-projection group shares activations across 128 outputs.
 
-The packed MIR workflow also generates nine Metal kernels. Five implement [GDN activation](kernels/gdn_activation.rt), [recurrent updates and checkpoints](kernels/gdn_update.rt), [normalization and gating](kernels/gdn_gate.rt), [rotary embeddings](kernels/rotate_heads.rt), and [attention output gating](kernels/gate_heads.rt).
+The packed MIR workflow also generates ten Metal kernels. Six implement accepted history, [GDN activation](kernels/gdn_activation.rt), recurrent updates and checkpoints, normalization and gating, rotary embeddings, and [attention output gating](kernels/gate_heads.rt).
 
 The other four kernels use Metal SIMD-group matrices. The [tile bindings](compiler/tiles.py) map opaque `u32` handles to per-lane fragments or matrix values. The Rattle programs specify indexing, arithmetic order, synchronization, and tile traversal. Metal provides the load, shuffle, and matrix instructions.
 
 | Program | Inference path |
 | --- | --- |
-| [quant_tile.rt](kernels/tiles/quant_tile.rt) | Quantized prefill uses 256 threads per 64×64 tile. Each group unpacks the weights once for 64 input rows. Grouped experts and dense FP16 use 128 threads per 32×32 tile. The unpacker supports 2, 3, 4, 5, 6, and 8-bit affine weights. |
-| [prompt_matrix.rt](kernels/tiles/prompt_matrix.rt) | Short, wide projections with cross-byte extraction, FP32 dequantization, and four accumulation stripes. |
-| [prompt_delta.rt](kernels/tiles/prompt_delta.rt) | An eight-row triangular solve for GDN, including the partial final block and FP32 state handoff. |
-| [sparse_tiles.rt](kernels/tiles/sparse_tiles.rt) | Indexed attention over 512 selected blocks and the causal tail. The online softmax uses an explicit fused multiply-add for its denominator. |
+| `quant_tile.rt` | Quantized prefill uses 256 threads per 64×64 tile. Each group unpacks the weights once for 64 input rows. Grouped experts and dense FP16 use 128 threads per 32×32 tile. The unpacker supports 2, 3, 4, 5, 6, and 8-bit affine weights. |
+| `prompt_matrix.rt` | Short, wide projections with cross-byte extraction, FP32 dequantization, and four accumulation stripes. |
+| `prompt_delta.rt` | An eight-row triangular solve for GDN, including the partial final block and FP32 state handoff. |
+| `sparse_tiles.rt` | Indexed attention over 512 selected blocks and the causal tail. The online softmax uses an explicit fused multiply-add for its denominator. |
 
 The [Metal generator](compiler/group.py) turns single-use MIR loop guards into loop conditions and exposes constant steps to the Metal compiler. It requests full unrolling for small fixed tile loops. For GDN, it emits the same MIR body twice, once with eight valid rows and once for the partial tile. The GPU tests cover 7, 8, 9, and 23 rows and compare both the output and final state. Quantized projections require each split to contain whole weight groups of 32, 64, or 128 elements. Dense FP16 projections still mask the last tile.
 
-Gabbro supplies the packed or plain KV readers, projection path selection and buffer bindings. The [standalone fixture](tests/tiles.metal) selects 3-bit weights and plain KV. The [GPU checks](tests/check.mm) run both source and offline libraries. Gabbro's model suite checks more weight formats, grouped expert routing, strided V, and packed KV.
+Gabbro supplies the packed or plain KV readers and buffer bindings. The [standalone fixture](tests/tiles.metal) selects 3-bit weights and plain KV. The [GPU checks](tests/check.mm) run both source and offline libraries. Gabbro's model suite checks more weight formats, grouped expert routing, strided V, and packed KV.
 
-The 54 [Metal bodies](kernels/decode) cover embeddings, PLE, HC normalization and projections, quantized affine operations, dense products, GDN preparation, QSA, attention, MoE routing and expert execution. The [fragment generator](compiler/fragments.py) maps typed operations to Metal loads, stores, SIMD reductions and matrix instructions. Gabbro supplies kernel signatures, device bindings and runtime specialization. Test the composed kernels through Gabbro with real weights.
+The 54 Metal bodies cover embeddings, PLE, HC normalization and projections, quantized affine operations, dense products, GDN preparation, QSA, attention, MoE routing and expert execution. The [fragment generator](compiler/fragments.py) maps typed operations to Metal loads, stores, SIMD reductions and matrix instructions. Gabbro supplies kernel signatures, device bindings and runtime specialization. Test the composed kernels through Gabbro with real weights.
 
-[Radix selection](kernels/decode/radix_select.rt) shares one cutoff and compaction algorithm across direct, local and merge dispatches. Equal scores favor later blocks. [Partition indexing](kernels/decode/partition_index.rt) packs four-token blocks into 16-bit entries. [Split attention](kernels/decode/split_qkv.rt) reads the actual KV strides and publishes partial results and normalization statistics for the [merge](kernels/decode/merge_qkv.rt).
+Radix selection shares one cutoff and compaction algorithm across direct, local and merge dispatches. Equal scores favor later blocks. Partition indexing packs four-token blocks into 16-bit entries. Split attention reads the actual KV strides and publishes partial results and normalization statistics for the merge.
 
-Start with a trusted Linux Stage 5 build at the pinned revision. Run the following command from this repository on Linux, passing the upstream directory that contains `build/rattle`.
+Model sources live in `Gabbro/engine`. This repository provides the backend, shared kernels, and five [state programs](state). From this checkout on Linux, export the sources and packed MIR with a trusted Stage 5 compiler at the pinned revision.
 
 ```sh
-sh compiler/export-layers.sh /path/to/rattle/rattle /tmp/qwen4-mir
+sh compiler/export-layers.sh /path/to/rattle/rattle /tmp/qwen4-mir ../Gabbro/engine
 ```
 
-Copy the entire output directory to the Mac. It contains each source alongside its binary MIR. From the Rattle-Metal checkout on the Mac, run the following commands after `make setup`.
+Copy the output directory to the Mac. Alternatively, run the export on the Mac with `RATTLE_CONTAINER` set to a running Linux container and the first argument pointing to the Stage 5 checkout inside it. After `make setup`, run these commands from Rattle-Metal.
 
 ```sh
-make formal-layers MIR_DIR=/path/to/qwen4-mir
-make verify-layers MIR_DIR=/path/to/qwen4-mir
+export MIR_DIR=/path/to/qwen4-mir
+make -C ../Gabbro engine
+make -C ../Gabbro verify-engine
+make verify-layers
 make -C ../Gabbro check-all MODEL=/path/to/qwen4
 ```
 
-The first target compares the exported sources with the checkout and produces the following artifacts under `.build/layers/`.
+`make engine` in Gabbro checks the backend and shared sources against `engine/toolchain.sha256` and rejects stale MIR sources. It emits `rattle/plans.s`, declarations, callback bindings, `rattle/decode.h` and ten kernel headers under `src/gabbro/cpp/`. A normal Gabbro build verifies the checked-in artifacts and assembles the plans locally without a sibling checkout.
 
-| Output | How it is used |
-| --- | --- |
-| `*.inc` | Gabbro includes these plans in its weight loader, session methods, and Metal dispatch code. An external operation consumes or produces a tensor, a group of tensors, a scalar, or a cache update. The generator binds each opaque `u32` handle to a C++ local of the corresponding type. |
-| `*.o` | The Darwin backend emits a Mach-O object for each plan. [The dispatch test](tests/layers.cpp) links the layout, stack, layer, GDN, attention, restore, GEMM and HC scheduling, draft, graph, partition, and verification objects with C callbacks. It checks layer order, DFlash taps, submissions, cache writes, path selection, graph replay, and checkpoint indices. |
-| `decode.h` | Gabbro embeds the generated function bodies in its runtime Metal kernels. |
-| Nine kernel headers | The Metal backend emits kernels from packed MIR. The GPU suite runs the source and the offline library, including the packed-MIR history kernel, against CPU cases. |
+The service and model checks link the same 41 Darwin ARM64 functions. Scalar calls use the C ABI. Other calls carry a context, a scalar argument array and a callback. The host maps opaque handles to typed, invocation-local slots using `engine/handles.json`. If a callback throws, the plan exits immediately and the host rethrows the exception. The host owns tensor storage, probability calculations, the random stream, and command submission.
 
-`verify-layers` adds a byte comparison with the checked-in plans and `decode.h` under Gabbro's `src/gabbro/cpp/rattle/` and the nine kernel headers under `src/gabbro/cpp/`. When updating those files, copy the matching outputs from `.build/layers/` before running the comparison. Gabbro builds from the checked-in files without a Linux toolchain.
-
-Gabbro uses the C++ plans for inference and owns tensor storage and command submission. Its model checks reconstruct each layer during a 128-token prefill and trace all 30 GDN and 10 attention layers through three single-token steps and two passes at each verification width (2, 3, and 4). They cover valid cache rows, PLE history, 160 graph captures, and 200 replays. The ARM64 callback test checks control flow with scalar handles. Neither test proves floating-point equivalence.
+`make formal-layers` runs the [ARM64 dispatch cases](tests/layers.cpp) and tests Metal source and offline libraries. `make verify-layers` also compares the generated files byte for byte with Gabbro. Gabbro's model checks reconstruct all 40 layers during prefill and check cache state, single-token decoding, verification widths two through four, 160 graph captures and 200 replays. These checks do not prove floating-point equivalence.
 
 ### Replay a mask graph
 

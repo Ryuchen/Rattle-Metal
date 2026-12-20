@@ -3,29 +3,24 @@ set -eu
 mir=${1:?Set MIR_DIR to the output directory of compiler/export-layers.sh}
 out=.build/layers
 mkdir -p "$out"
-for src in layers/*.rt kernels/tiles/*.rt kernels/gate_heads.rt kernels/gdn_activation.rt kernels/accepted_history.rt kernels/gdn_gate.rt kernels/gdn_update.rt kernels/rotate_heads.rt; do
+engine=../Gabbro/engine
+python3 -B compiler/layers.py "$engine" "$mir" "$out/generated"
+for src in "$engine"/layers/*.rt state/checkpoint.rt; do
     name=$(basename "$src" .rt)
-    cmp "$src" "$mir/$name.rt"
-    case "$src" in
-        layers/*)
-            python3 -B compiler/layers.py "$src" "$mir/$name.mir" > "$out/$name.inc"
-            python3 -B compiler/arm64.py -c --bindings "$src" "$mir/$name.mir" -o "$out/$name.o"
-            ;;
-        kernels/*)
-            python3 -B compiler/group.py --mir "$mir/$name.mir" "$src" > "$out/$name.metal"
-            python3 -B compiler/group.py --mir "$mir/$name.mir" --header "$src" > "$out/$name.h"
-            ;;
-    esac
+    python3 -B compiler/arm64.py -c --bindings "$src" "$mir/$name.mir" -o "$out/$name.o"
 done
-python3 -B compiler/fragments.py "$mir" > "$out/decode.h"
-python3 -B compiler/arm64.py -c state/checkpoint.rt -o "$out/checkpoint.o"
+for src in "$engine"/kernels/tiles/*.rt "$engine"/kernels/*.rt kernels/accepted_history.rt kernels/gate_heads.rt kernels/gdn_activation.rt; do
+    name=$(basename "$src" .rt)
+    python3 -B compiler/group.py --mir "$mir/$name.mir" "$src" > "$out/$name.metal"
+done
 xcrun clang++ -std=c++20 -arch arm64 -Wall -Wextra -Werror tests/layers.cpp "$out/layer.o" "$out/gdn.o" "$out/attention.o" \
     "$out/layout.o" "$out/stack.o" "$out/restore.o" "$out/mix_layout.o" "$out/gemm_layout.o" \
     "$out/draft.o" "$out/graph_action.o" "$out/partitions.o" "$out/verification_depth.o" \
     "$out/sample_token.o" "$out/confirm_token.o" "$out/generation_window.o" "$out/graph_slot.o" \
     "$out/prefill.o" "$out/checkpoint.o" "$out/proposal_window.o" "$out/draft_chain.o" \
     "$out/graph_slots.o" "$out/graph_fence.o" "$out/graph_unpack.o" "$out/model_pass.o" \
-    "$out/router_layout.o" "$out/attention_dispatch.o" "$out/decode_round.o" -o "$out/dispatch"
+    "$out/router_layout.o" "$out/attention_dispatch.o" "$out/decode_round.o" \
+    "$out/dense_parts.o" "$out/decode_window.o" -o "$out/dispatch"
 "$out/dispatch"
 cat "$out/gdn_gate.metal" "$out/gdn_update.metal" "$out/rotate_heads.metal" \
     "$out/gate_heads.metal" "$out/gdn_activation.metal" "$out/accepted_history.metal" \

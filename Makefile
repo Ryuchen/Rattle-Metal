@@ -30,8 +30,8 @@ scalar: .build/scalar .build/qsa.metal
 
 GATES := gdn_activation gate_heads
 MIGRATED := top_token cache_rows kv_pack accepted_history select_eight
-OPS := top_mask $(MIGRATED)
-HEADERS := .build/rattle_state.h $(addprefix .build/,$(addsuffix .h,$(OPS)))
+OPS := top_mask $(filter-out accepted_history,$(MIGRATED))
+HEADERS := $(addprefix .build/,$(addsuffix .h,$(OPS)))
 .PHONY: headers
 headers: $(HEADERS)
 
@@ -89,9 +89,8 @@ formal-layers: .build/check $(addprefix .build/,$(addsuffix .metal,$(filter-out 
 	@sh tests/layers.sh "$(MIR_DIR)"
 
 verify-layers: formal-layers
-	@cmp .build/layers/decode.h ../Gabbro/src/gabbro/cpp/rattle/decode.h
-	@for name in $(GATES) gdn_gate gdn_update rotate_heads $(basename $(notdir $(wildcard kernels/tiles/*.rt))); do cmp ".build/layers/$$name.h" "../Gabbro/src/gabbro/cpp/$$name.h" || exit 1; done
-	@for src in layers/*.rt; do name=$$(basename "$$src" .rt); cmp ".build/layers/$$name.inc" "../Gabbro/src/gabbro/cpp/rattle/$$name.inc" || exit 1; done
+	@for file in .build/layers/generated/*.h .build/layers/generated/rattle/*; do \
+	    dest=$${file#.build/layers/generated/}; cmp "$$file" "../Gabbro/src/gabbro/cpp/$$dest" || exit 1; done
 
 COMPILER := compiler/scalar.py compiler/darwin.py compiler/Darwin.antt compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
 
