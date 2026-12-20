@@ -1,0 +1,27 @@
+unsafe extern "Rattle" {
+    safe fn route_logits(x: u32, planned: u32) -> u32;
+    safe fn fused_experts(x: u32, logits: u32, planned: u32) -> u32;
+    safe fn top_experts(logits: u32) -> u32;
+    safe fn routed_experts(x: u32, routes: u32) -> u32;
+    safe fn shared_ane(x: u32, routed: u32) -> u32;
+    safe fn shared_gpu(x: u32) -> u32;
+    safe fn shared_down(gated: u32) -> u32;
+    safe fn shared_gate(x: u32) -> u32;
+    safe fn combine_experts(routed: u32, shared: u32, scale: u32) -> u32;
+}
+
+pub fn experts(x: u32, n: u32, target: u32, planned: u32, offload: u32) -> u32 {
+    let logits = route_logits(x, planned);
+    if target == 1 {
+        if n <= 4 { return fused_experts(x, logits, planned); }
+    }
+    let routed = routed_experts(x, top_experts(logits));
+    if offload == 1 {
+        if n >= 32 {
+            let shared = shared_down(shared_ane(x, routed));
+            return combine_experts(routed, shared, shared_gate(x));
+        }
+    }
+    let shared = shared_down(shared_gpu(x));
+    combine_experts(routed, shared, shared_gate(x))
+}

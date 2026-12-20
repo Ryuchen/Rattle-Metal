@@ -1,0 +1,32 @@
+unsafe extern "Rattle" {
+    safe fn append_index(qk: u32) -> u32;
+    safe fn no_mask() -> u32;
+    safe fn query_norm(qk: u32) -> u32;
+    safe fn rotate_query(q: u32) -> u32;
+    safe fn key_rows(index: u32) -> u32;
+    safe fn key_norm(k: u32) -> u32;
+    safe fn key_heads(k: u32) -> u32;
+    safe fn rotate_keys(k: u32) -> u32;
+    safe fn scores(q: u32, k: u32) -> u32;
+    safe fn partition(score: u32) -> u32;
+    safe fn count_rows(n: u32);
+    safe fn top_blocks(score: u32) -> u32;
+    safe fn sparse_mask(score: u32) -> u32;
+}
+
+pub fn selection(qk: u32, start: u32, n: u32, multimodal: u32) -> u32 {
+    let index = append_index(qk);
+    if (start + n) / 4 <= 512 { return no_mask(); }
+    let q = rotate_query(query_norm(qk));
+    let mut keys = key_rows(index);
+    if multimodal == 1 { keys = key_norm(keys); }
+    keys = key_heads(keys);
+    if multimodal == 1 { keys = rotate_keys(keys); }
+    let score = scores(q, keys);
+    if n <= 4 { return partition(score); }
+    count_rows(n);
+    if start >= 2048 {
+        if n >= 16 { return top_blocks(score); }
+    }
+    sparse_mask(score)
+}

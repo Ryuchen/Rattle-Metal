@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import struct
 
-from specialize import Aggregate, Function, Impl, specialize
+from specialize import Aggregate, Function, Impl, at, specialize
 
 SOURCE = b"178810e5606b0129"
 MASK = (1 << 64) - 1
@@ -93,6 +93,8 @@ class Reader:
             return "raw_pointer"
         if tag in (0, 1, 2, 3, 5):
             return {0: "unit", 1: "bool", 2: "usize", 3: "isize", 5: "ptr"}[tag]
+        if tag == 7 and self.number() == 0:
+            return "f32"
         if tag == 6:
             kind = self.number()
             if kind in INTEGERS:
@@ -226,10 +228,16 @@ class Reader:
             }
             if op not in names:
                 raise ValueError(f"unsupported binary operator {op}")
-            if (op < 5 or op in (14, 15)) and self.number() != 0:
-                raise ValueError("expected strict integer arithmetic")
+            mode = self.number() if op < 5 or op in (14, 15) else 0
             ty = self.ty()
-            if ty == "usize" and op < 5:
+            if ty == "f32":
+                if op < 4 and mode == 0:
+                    names[op] = ("fadd", "fsub", "fmul", "fdiv")[op]
+                elif not 21 <= op <= 26:
+                    raise ValueError(f"unsupported f32 operation {op}, mode {mode}")
+            elif mode != 0:
+                raise ValueError("expected strict integer arithmetic")
+            elif ty == "usize" and op < 5:
                 names[op] = ("advance", "sub", "mul", "div", "rem")[op]
             elif ty not in ("u32", "usize"):
                 raise ValueError(f"unsupported {ty} binary operation")
@@ -389,7 +397,31 @@ class Reader:
         )
 
 
-def decode(data: bytes) -> list[Function]:
+def foreign_id(crate: str, name: str) -> str:
+    # Rattle compiler/base/src/item.rt hashes each path component with a delimiter.
+    value = 0xCBF29CE484222325
+    for byte in crate.encode() + b"\xffextern-" + name.encode() + b"\xff":
+        value = (value ^ byte) * 0x100000001B3 & MASK
+    return str(value)
+
+
+def bind_foreign(fn: Function, crate: str, imports: dict):
+    foreign = {foreign_id(crate, key): key for key in imports}
+    for pc, step in enumerate(fn.steps):
+        if step[0] != "apply" or step[2] not in foreign:
+            continue
+        _, dst, target, *args = step
+        name = foreign[target]
+        types = tuple(
+            at(fn.locals, arg[1:]) if arg.startswith("v") else arg.split("_")[0]
+            for arg in args
+        )
+        if (types, at(fn.locals, dst)) != imports[name]:
+            raise ValueError(f"MIR signature disagrees with binding for {name}")
+        fn.steps[pc] = ("invoke", dst, name, *args)
+
+
+def decode(data: bytes, imports: dict | None = None) -> list[Function]:
     header, _, payload = data.partition(b"\n")
     if header != b"rattle " + SOURCE + b" mir":
         raise ValueError("expected pinned compiler's rattle mir file")
@@ -404,12 +436,16 @@ def decode(data: bytes) -> list[Function]:
     for functions_first in (True, False):
         for _ in range(unit.count()):
             ident = str(unit.number(8))
-            name = unit.take(unit.count()).decode().split("::")[-1]
+            path = unit.take(unit.count()).decode().split("::")
+            name = path[-1]
             if ident in functions or ident in structs or "w" + ident in impls:
                 raise ValueError("duplicate MIR item ID")
             item = Reader(unit.take(unit.number(4)))
             if functions_first:
-                functions[ident] = item.function(name)
+                fn = item.function(name)
+                if imports:
+                    bind_foreign(fn, path[0], imports)
+                functions[ident] = fn
             else:
                 declaration = item.declaration()
                 if isinstance(declaration, Impl):

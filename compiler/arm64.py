@@ -582,14 +582,18 @@ def assembly(fn: Function, signatures: dict) -> str:
     )
 
 
-def build(inputs: list[Path], output: Path, entry: str, obj: bool):
+def build(
+    inputs: list[Path],
+    output: Path,
+    entry: str,
+    obj: bool,
+    bindings: Path | None = None,
+):
     functions = []
     imports = {}
     for path in inputs:
-        if path.suffix == ".mir":
-            functions.extend(decode(path.read_bytes()))
-        elif path.suffix == ".rt":
-            source = path.read_bytes()
+        if path.suffix == ".rt" or bindings:
+            source = (bindings or path).read_bytes()
             for name, params, result in externs(source.decode()):
                 signature = params, result
                 if (
@@ -599,6 +603,9 @@ def build(inputs: list[Path], output: Path, entry: str, obj: bool):
                     or imports.setdefault(name, signature) != signature
                 ):
                     raise ValueError(f"invalid external signature for {name}")
+        if path.suffix == ".mir":
+            functions.extend(decode(path.read_bytes(), imports if bindings else None))
+        elif path.suffix == ".rt":
             functions.extend(reference(lower(source, native=True)))
         else:
             raise ValueError(f"expected .mir or .rt input: {path}")
@@ -680,16 +687,25 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("-o", "--output", required=True, type=Path)
+    parser.add_argument(
+        "--bindings", type=Path, help="extern declarations for a packed MIR input"
+    )
     parser.add_argument("--entry", default="main")
     parser.add_argument(
         "-c", action="store_true", help="emit a relocatable Mach-O object"
     )
     args = parser.parse_args()
+    if args.bindings and (
+        len(args.inputs) != 1
+        or args.inputs[0].suffix != ".mir"
+        or args.bindings.resolve() == args.output.resolve()
+    ):
+        parser.error("--bindings needs one MIR input and a distinct output")
     if any(p.resolve() == args.output.resolve() for p in args.inputs):
         parser.error("output would replace an input")
     (ROOT / ".build").mkdir(exist_ok=True)
     try:
-        build(args.inputs, args.output, args.entry, args.c)
+        build(args.inputs, args.output, args.entry, args.c, args.bindings)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

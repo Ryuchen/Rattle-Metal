@@ -28,6 +28,7 @@ frontend:
 scalar: .build/scalar .build/qsa.metal
 	.build/scalar .build/qsa.metal
 
+GATES := gdn_activation gate_heads
 MIGRATED := top_token cache_rows kv_pack accepted_history select_eight
 OPS := top_mask $(MIGRATED)
 HEADERS := .build/rattle_state.h $(addprefix .build/,$(addsuffix .h,$(OPS)))
@@ -60,7 +61,7 @@ group: .build/group .build/top_mask.metal .build/reduce.metal
 generated: .build/check .build/operators.metal
 	.build/check .build/operators.metal
 
-.build/operators.metal: $(addprefix .build/,$(addsuffix .metal,$(MIGRATED)))
+.build/operators.metal: $(addprefix .build/,$(addsuffix .metal,$(MIGRATED) $(GATES)))
 	cat $^ > $@.tmp && mv $@.tmp $@
 
 offline: .build/check .build/operators.metallib .build/group .build/top_mask.metallib .build/reduce.metallib .build/scalar .build/qsa.metallib .build/mask .build/mask.metallib
@@ -82,9 +83,18 @@ offline: .build/check .build/operators.metallib .build/group .build/top_mask.met
 .build/scalar: tests/scalar.mm tests/gpu.h .build/qsa.h
 	xcrun clang++ $(CXXFLAGS) -I.build $< -o $@
 
+.PHONY: formal-layers verify-layers
+formal-layers: .build/check $(addprefix .build/,$(addsuffix .metal,$(filter-out accepted_history,$(MIGRATED))))
+	@sh tests/layers.sh "$(MIR_DIR)"
+
+verify-layers: formal-layers
+	@for name in $(GATES); do cmp ".build/layers/$$name.h" "../Gabbro/src/gabbro/cpp/$$name.h" || exit 1; done
+	@for src in layers/*.rt; do name=$$(basename "$$src" .rt); cmp ".build/layers/$$name.inc" "../Gabbro/src/gabbro/cpp/rattle/$$name.inc" || exit 1; done
+
 COMPILER := compiler/scalar.py compiler/darwin.py compiler/Darwin.antt compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
 
-ARM64 := compiler/arm64.py compiler/packed.py compiler/specialize.py compiler/group.py $(COMPILER)
+GROUP := compiler/group.py compiler/packed.py compiler/specialize.py $(COMPILER)
+ARM64 := compiler/arm64.py $(GROUP)
 
 .PHONY: antt-host formal-antt
 formal-antt: .build/antt-qsa.o
@@ -139,15 +149,15 @@ state-check: .build/state
 .build/state: tests/state.cpp .build/rattle_state.h .build/arm64-state.o
 	xcrun clang++ -std=c++20 -O2 -Wall -Wextra -arch arm64 -I.build $< .build/arm64-state.o -o $@
 
-.build/rattle_state.h: $(wildcard state/*.rt) compiler/state.py compiler/group.py $(COMPILER)
+.build/rattle_state.h: $(wildcard state/*.rt) compiler/state.py $(GROUP)
 	@mkdir -p .build
 	python3 -B compiler/state.py > $@.tmp && mv $@.tmp $@
 
-.build/%.h: kernels/%.rt compiler/group.py $(COMPILER)
+.build/%.h: kernels/%.rt $(GROUP)
 	@mkdir -p .build
 	python3 -B compiler/group.py --header $< > $@.tmp && mv $@.tmp $@
 
-.build/%.metal: kernels/%.rt compiler/group.py $(COMPILER)
+.build/%.metal: kernels/%.rt $(GROUP)
 	@mkdir -p .build
 	python3 -B compiler/group.py $< > $@.tmp && mv $@.tmp $@
 

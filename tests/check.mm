@@ -134,6 +134,45 @@ void check_rollback(GPU& gpu) {
     puts("PASS MTP rollback: accepted GDN history independent of rejected rows");
 }
 
+void check_gates(GPU& gpu) {
+    constexpr unsigned tokens = 3;
+    vector<Half> a(tokens * 32), b(a.size()), bias(32), log_a(32);
+    for (unsigned h = 0; h < 32; ++h) {
+        bias[h] = (int(h % 7) - 3) * 0.25f;
+        log_a[h] = (int(h % 9) - 4) * 0.125f;
+    }
+    for (unsigned i = 0; i < a.size(); ++i) {
+        a[i] = (int(i % 49) - 24) * 0.75f;
+        b[i] = (int(i % 19) - 9) * 0.5f;
+    }
+    auto decay = gpu.output(a.size() * sizeof(float));
+    auto beta = gpu.output(b.size() * sizeof(Half));
+    gpu.run(@"gdn_activation", {1, tokens, 1}, 32,
+            {gpu.input(log_a), gpu.input(a), gpu.input(bias), gpu.input(b), decay, beta});
+    for (unsigned i = 0; i < a.size(); ++i) {
+        double x = double(a[i]) + bias[i % 32];
+        double expected = exp(-exp(double(log_a[i % 32])) * log1p(exp(x)));
+        double gate = 1 / (1 + exp(-double(b[i])));
+        if (!(abs(static_cast<float*>(decay.contents)[i] - expected) < 0.001 &&
+              abs(double(static_cast<Half*>(beta.contents)[i]) - gate) < 0.001))
+            throw runtime_error("GDN activation mismatch at " + to_string(i));
+    }
+    vector<Half> query(tokens * 16 * 512, -12), values(tokens * 16 * 256);
+    for (unsigned i = 0; i < values.size(); ++i) {
+        unsigned row = i / 256;
+        query[row * 512 + 256 + i % 256] = b[i % b.size()];
+        values[((row % 16) * tokens + row / 16) * 256 + i % 256] = (int(i % 31) - 15) / 16.f;
+    }
+    auto y = gpu.output(values.size() * sizeof(Half));
+    gpu.run(@"gate_heads", {16, tokens, 1}, 256, {gpu.input(query), gpu.input(values), y});
+    for (unsigned i = 0; i < values.size(); ++i) {
+        double expected = (int(i % 31) - 15) / 16.0 / (1 + exp(-double(b[i % b.size()])));
+        if (!(abs(double(static_cast<Half*>(y.contents)[i]) - expected) < 0.001))
+            throw runtime_error("Attention gate mismatch at " + to_string(i));
+    }
+    puts("PASS GDN decay and beta, Attention gate and head layout");
+}
+
 int main(int argc, char** argv) {
     @autoreleasepool {
         try {
@@ -156,6 +195,7 @@ int main(int argc, char** argv) {
                 printf("Generated kernels: %s\n", argv[i]);
                 GPU generated([NSString stringWithUTF8String:argv[i]]);
                 check(generated);
+                check_gates(generated);
             }
         } catch (const exception& error) {
             fprintf(stderr, "FAIL %s\n", error.what());

@@ -127,7 +127,7 @@ The tests give evidence for the selected inputs. They do not prove floating-poin
 | `make proofs` | Check the local AnTT properties. |
 | `make frontend` | Check the reference frontend, scan bounds, threadgroup width, and buffer slots. |
 | `make scalar mask group` | Run the column, causal mask, fused selection, and reduction examples. |
-| `make generated` | Run the generated Argmax, KV, INT8 KV, history, and routing kernels against the CPU cases. |
+| `make generated` | Compare the generated Argmax, KV, INT8 KV, history, router, GDN activation, and attention gate kernels with CPU results. |
 | `make state-check` | Compare five native session-state functions with generated C++ for acceptance widths one through four, reset, snapshots, and stopping. |
 | `make arm64` | Exercise MIR decoding, specialization, aggregate layouts, dynamic calls, linking, memory mapping, and thread isolation. |
 | `make profiles` | Check decode statistics and reject incomplete or mismatched token traces. |
@@ -253,6 +253,36 @@ make model MODEL=/path/to/qwen4
 ```
 
 `make headers` writes six operator headers and `rattle_state.h` under `.build/`. `make verify-header` compares them byte for byte with `../Gabbro/src/gabbro/cpp/`. Neither command modifies Gabbro. Only `make model` requires weights.
+
+### Generate the Qwen4 layer plans
+
+The [layer programs](layers) describe the projection layouts, PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The two gate kernels also have Rattle sources, [GDN activation](kernels/gdn_activation.rt) and [attention output](kernels/gate_heads.rt).
+
+Start with a trusted Linux Stage 5 build at the pinned revision. Run the following command from this repository on Linux, passing the upstream directory that contains `build/rattle`.
+
+```sh
+sh compiler/export-layers.sh /path/to/rattle/rattle /tmp/qwen4-mir
+```
+
+Copy the entire output directory to the Mac. It contains each source alongside its binary MIR. From the Rattle-Metal checkout on the Mac, run the following commands after `make setup`.
+
+```sh
+make formal-layers MIR_DIR=/path/to/qwen4-mir
+make verify-layers MIR_DIR=/path/to/qwen4-mir
+make -C ../Gabbro check-all MODEL=/path/to/qwen4
+```
+
+The first target compares the exported sources with the checkout and produces the following artifacts under `.build/layers/`.
+
+| Output | How it is used |
+| --- | --- |
+| `*.inc` | Gabbro includes these plans inside its weight loader and session methods. An external operation consumes or produces a tensor, a group of tensors, a scalar, or a cache update. The generator binds each opaque `u32` handle to a C++ local of the corresponding type. |
+| `*.o` | The Darwin backend emits a Mach-O object for each plan. [The dispatch test](tests/layers.cpp) links the GDN, attention and outer layer objects with C callbacks. It checks recurrence, cache writes, attention path selection and graph replay. |
+| `gate_heads.h` and `gdn_activation.h` | The Metal backend emits kernels from packed MIR. The GPU suite runs the source and the offline library, including the packed-MIR history kernel, against CPU cases. |
+
+`verify-layers` adds a byte comparison with the checked-in plans under Gabbro's `src/gabbro/cpp/rattle/` and the two gate headers under `src/gabbro/cpp/`. When updating those files, copy the matching outputs from `.build/layers/` before running the comparison. Gabbro builds from the checked-in files without a Linux toolchain.
+
+Gabbro uses the C++ plans for inference. It owns tensor storage, buffer lifetimes, native projection and recurrence primitives, attention implementations, and command submission. Its model checks compare the first GDN and attention layers at prefill and through three decode steps. The checks include valid cache rows, PLE history, replay counts, and reconstruction of each layer from individual operations. The ARM64 callback test checks control flow with scalar handles. Neither path establishes a proof of floating-point equivalence.
 
 ### Replay a mask graph
 

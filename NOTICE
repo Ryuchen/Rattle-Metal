@@ -10,6 +10,11 @@ by Gabbro from oMLX qwen35_moe_router.py.
 kernels/top_mask.rt adapts the radix selection algorithm from Gabbro qsa.h
 above to a single dispatch with direct mask writes and strided score reads.
 
+layers/*.rt, kernels/gdn_activation.rt, kernels/gate_heads.rt and their
+bindings in compiler/group.py adapt Gabbro model.h, weights.h, gdn.h and
+attention_ops.h (Apache-2.0).
+Source: https://github.com/Ryuchen/Gabbro/tree/c0973430b98b05a6a06f4a8a1ae5f8275bcb4dfa/src/gabbro/cpp
+
 oMLX
 Copyright 2025 oMLX contributors
 
@@ -35,7 +40,8 @@ Copyright 2026 Anthropic PBC
 
 compiler/packed.py adapts the MIR file layout and checksum from
 https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler
-(cli, encoding, mir and backend/codegen, Apache-2.0).
+(cli, encoding, mir, base/src/item.rt, resolve/src/collect/foreign.rt and
+backend/codegen, Apache-2.0).
 Copyright 2026 Anthropic PBC
 
 compiler/antt-host.sh and runtime/antt.rs adapt bootstrap/steps.sh and

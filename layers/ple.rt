@@ -1,0 +1,17 @@
+unsafe extern "Rattle" {
+    safe fn key_projection(emb: u32) -> u32;
+    safe fn value_projection(emb: u32) -> u32;
+    safe fn gate(h: u32, key: u32, value: u32) -> u32;
+    safe fn temporal(h: u32, gated: u32, prefix: u32) -> u32;
+    safe fn checkpoint(result: u32);
+    safe fn save_window(result: u32, first: u32, count: u32);
+    safe fn output(result: u32) -> u32;
+}
+
+pub fn ple(h: u32, emb: u32, prefix: u32, n: u32, verify: u32) -> u32 {
+    let gated = gate(h, key_projection(emb), value_projection(emb));
+    let result = temporal(h, gated, prefix);
+    if verify == 1 { checkpoint(result); }
+    if n <= 4 { save_window(result, n, 9); } else { save_window(result, 0, 9); }
+    output(result)
+}

@@ -1,0 +1,17 @@
+unsafe extern "Rattle" {
+    safe fn query_gate(i: u32) -> f32;
+    safe fn sigmoid_tail(x: f32) -> f32;
+    safe fn attended_value(i: u32) -> f32;
+    safe fn round_half(x: f32) -> f32;
+    safe fn put_head(dst: u32, value: f32);
+}
+
+pub fn gate_heads(head: u32, token: u32, count: u32, lane: u32) {
+    let row = token * 16 + head;
+    let gate = query_gate(row * 512 + 256 + lane);
+    let tail = sigmoid_tail(gate);
+    let mut scale = 1.0f32 - tail;
+    if gate < 0.0f32 { scale = tail; }
+    let value = attended_value((head * count + token) * 256 + lane);
+    put_head(row * 256 + lane, round_half(scale) * value);
+}

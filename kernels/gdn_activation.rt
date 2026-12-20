@@ -1,0 +1,29 @@
+unsafe extern "Rattle" {
+    safe fn time_bias(i: u32, head: u32) -> f32;
+    safe fn exp_neg_abs(x: f32) -> f32;
+    safe fn logarithm(x: f32) -> f32;
+    safe fn positive(x: f32) -> f32;
+    safe fn round_half(x: f32) -> f32;
+    safe fn log_decay(head: u32) -> f32;
+    safe fn precise_exp(x: f32) -> f32;
+    safe fn put_decay(i: u32, x: f32);
+    safe fn beta_input(i: u32) -> f32;
+    safe fn sigmoid_tail(x: f32) -> f32;
+    safe fn put_beta(i: u32, x: f32);
+}
+
+pub fn gdn_activation(head: u32, row: u32) {
+    let i = row * 32 + head;
+    let x = time_bias(i, head);
+    let e = exp_neg_abs(x);
+    let sum = 1.0f32 + e;
+    let mut correction = e;
+    if sum > 1.0f32 { correction = e * (logarithm(sum) / (sum - 1.0f32)); }
+    let softplus = round_half(positive(x) + correction);
+    put_decay(i, precise_exp(-1.0f32 * precise_exp(log_decay(head)) * softplus));
+    let b = beta_input(i);
+    let tail = sigmoid_tail(b);
+    let mut beta = 1.0f32 - tail;
+    if b < 0.0f32 { beta = tail; }
+    put_beta(i, beta);
+}

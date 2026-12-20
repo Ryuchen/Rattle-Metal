@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+mir=${1:?Set MIR_DIR to the output directory of compiler/export-layers.sh}
+out=.build/layers
+mkdir -p "$out"
+for src in layers/*.rt kernels/gate_heads.rt kernels/gdn_activation.rt kernels/accepted_history.rt; do
+    name=$(basename "$src" .rt)
+    cmp "$src" "$mir/$name.rt"
+    case "$src" in
+        layers/*)
+            python3 -B compiler/layers.py "$src" "$mir/$name.mir" > "$out/$name.inc"
+            python3 -B compiler/arm64.py -c --bindings "$src" "$mir/$name.mir" -o "$out/$name.o"
+            ;;
+        kernels/*)
+            python3 -B compiler/group.py --mir "$mir/$name.mir" "$src" > "$out/$name.metal"
+            python3 -B compiler/group.py --mir "$mir/$name.mir" --header "$src" > "$out/$name.h"
+            ;;
+    esac
+done
+xcrun clang++ -std=c++20 -arch arm64 -Wall -Wextra -Werror tests/layers.cpp "$out/layer.o" "$out/gdn.o" "$out/attention.o" -o "$out/dispatch"
+"$out/dispatch"
+cat "$out/gate_heads.metal" "$out/gdn_activation.metal" "$out/accepted_history.metal" \
+    .build/top_token.metal .build/cache_rows.metal .build/kv_pack.metal .build/select_eight.metal > "$out/operators.metal"
+xcrun -sdk macosx metal -fno-fast-math -c "$out/operators.metal" -o "$out/operators.air"
+xcrun -sdk macosx metallib "$out/operators.air" -o "$out/operators.metallib"
+.build/check "$out/operators.metal" "$out/operators.metallib"

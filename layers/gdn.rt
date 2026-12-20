@@ -1,0 +1,36 @@
+unsafe extern "Rattle" {
+    safe fn project_inputs(x: u32) -> u32;
+    safe fn activate(inputs: u32) -> u32;
+    safe fn remember(previous: u32, inputs: u32, decode: u32);
+    safe fn recurrent_step(inputs: u32, previous: u32, gates: u32, state: u32) -> u32;
+    safe fn convolution(inputs: u32, previous: u32) -> u32;
+    safe fn prompt_delta(parts: u32, gates: u32, state: u32) -> u32;
+    safe fn delta_update(parts: u32, gates: u32, state: u32) -> u32;
+    safe fn save_conv(result: u32, slot: u32);
+    safe fn save_state(result: u32);
+    safe fn norm_gate(result: u32, inputs: u32) -> u32;
+    safe fn output_step(result: u32) -> u32;
+    safe fn output_prompt(x: u32) -> u32;
+}
+
+pub fn gdn(x: u32, previous: u32, state: u32, decode: u32, prompt: u32, verify: u32) -> u32 {
+    let inputs = project_inputs(x);
+    let gates = activate(inputs);
+    if verify == 1 { remember(previous, inputs, decode); }
+    if decode == 1 {
+        let step = recurrent_step(inputs, previous, gates, state);
+        save_conv(step, 0);
+        save_state(step);
+        return output_step(step);
+    }
+    let parts = convolution(inputs, previous);
+    save_conv(parts, 3);
+    if prompt == 1 {
+        let batch = prompt_delta(parts, gates, state);
+        save_state(batch);
+        return output_prompt(norm_gate(batch, inputs));
+    }
+    let result = delta_update(parts, gates, state);
+    save_state(result);
+    output_prompt(norm_gate(result, inputs))
+}

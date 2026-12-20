@@ -4,7 +4,9 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from packed import decode
 from scalar import lower
+from specialize import Function
 
 BINARY = {
     "add32": "+",
@@ -28,6 +30,19 @@ BINARY = {
 }
 
 CALLS = {
+    "query_gate": ("f32 u32", "float(query[{0}])"),
+    "sigmoid_tail": ("f32 f32", "float(1 / (1 + precise::exp(abs(half({0})))))"),
+    "attended_value": ("f32 u32", "float(attended[{0}])"),
+    "put_head": ("unit u32 f32", "y[{0}] = half({1})"),
+    "time_bias": ("f32 u32 u32", "float(a[{0}] + bias[{1}])"),
+    "exp_neg_abs": ("f32 f32", "float(exp(-abs(half({0}))))"),
+    "logarithm": ("f32 f32", "log({0})"),
+    "positive": ("f32 f32", "max({0}, 0.f)"),
+    "log_decay": ("f32 u32", "float(log_a[{0}])"),
+    "precise_exp": ("f32 f32", "precise::exp({0})"),
+    "put_decay": ("unit u32 f32", "decay[{0}] = {1}"),
+    "beta_input": ("f32 u32", "float(b[{0}])"),
+    "put_beta": ("unit u32 f32", "beta[{0}] = half({1})"),
     "neg_inf": ("f32", "-INFINITY"),
     "logit": ("f32 u32", "float(logits[group.x * width + {0}])"),
     "max_float": ("f32 f32", "simd_max({0})"),
@@ -123,6 +138,14 @@ CACHE = """kernel void cache_rows(device const half* old, device const half* row
     uint3 gid [[thread_position_in_grid]], uint3 grid [[threads_per_grid]]) {
     uint x = gid.x, y = gid.y, head = gid.z, width = grid.x;"""
 
+ACTIVATION = """kernel void gdn_activation(device const half* log_a, device const half* a,
+    device const half* bias, device const half* b, device float* decay, device half* beta,
+    uint3 pos [[thread_position_in_grid]]) {"""
+
+GATE = """kernel void gate_heads(device const half* query, device const half* attended, device half* y,
+    uint3 group [[threadgroup_position_in_grid]], uint3 groups [[threadgroups_per_grid]],
+    uint lane [[thread_index_in_threadgroup]]) {"""
+
 HISTORY = """kernel void accepted_history(device const half4* old, device const half4* rows,
     device const uint& keep, device half4* dst, uint i [[thread_position_in_grid]]) {"""
 
@@ -138,18 +161,18 @@ ROUTER = """kernel void select_eight(device const half* halves, device uint* ind
 
 def bindings(
     source: str, kernel: str, params: list[str], calls=CALLS, result="unit"
-) -> set[str]:
+) -> dict[str, tuple[tuple[str, ...], str]]:
     suffix = r"\s*->\s*u32" if result == "u32" else ""
     (header,) = re.findall(
         r"pub\s+fn\s+" + kernel + r"\s*\(([^()]*)\)" + suffix + r"\s*\{", source
     )
     if "".join(header.split()) != ",".join(f"{name}:u32" for name in params):
         raise ValueError("unexpected entry parameters")
-    declared = set()
+    declared = {}
     for name, types, returns in externs(source):
         if name not in calls or [returns, *types] != calls[name][0].split():
             raise ValueError(f"unsupported external signature for {name}")
-        declared.add(name)
+        declared[name] = (types, returns)
     return declared
 
 
@@ -161,13 +184,26 @@ def externs(source: str):
         yield name, tuple(types), returns or "unit"
 
 
+def mir_entry(path, name, declared):
+    (fn,) = decode(path.read_bytes(), declared)
+    if fn.name != name:
+        raise ValueError(f"expected MIR for {name}")
+    return fn
+
+
 def body(
-    ir: str, params: list[str], declared: set[str], calls=CALLS, result="unit"
+    ir: str | Function, params: list[str], declared: dict, calls=CALLS, result="unit"
 ) -> str:
-    signature, *steps = ir.split(";")
-    if signature.split() != ["scalar-v4", result, *(["u32"] * len(params))]:
-        raise ValueError(f"unexpected entry signature: {signature}")
-    ops = [s.split() for s in steps]
+    reference = isinstance(ir, str)
+    if reference:
+        signature, *steps = ir.split(";")
+        if signature.split() != ["scalar-v4", result, *(["u32"] * len(params))]:
+            raise ValueError(f"unexpected entry signature: {signature}")
+        ops = [s.split() for s in steps]
+    else:
+        if ir.params != ("u32",) * len(params) or ir.result != result:
+            raise ValueError(f"unexpected MIR signature for {ir.name}")
+        ops = [list(step) for step in ir.steps]
     stores = Counter(s[1] for s in ops if s[0] == "store")
     values = {f"v{i}": name for i, name in enumerate(params)}
     slots = {}
@@ -193,6 +229,12 @@ def body(
             return f"as_type<float>({x[4:]}u)"
         return values[x]
 
+    def assign(dst, expr):
+        name = "v" + dst
+        decl = "" if name in values else "auto "
+        emit(f"{decl}{name} = {expr};")
+        values[name] = name
+
     def finish(src):
         emit("return;" if result == "unit" else f"return {read(src)};")
 
@@ -208,6 +250,17 @@ def body(
             if pc in closing:
                 indent -= 1
                 emit("}")
+        elif op == "if":
+            emit(f"if ({read(args[0])}) {{")
+            indent += 1
+        elif op == "else":
+            if ops[pc + 1] != ["endif"]:
+                indent -= 1
+                emit("} else {")
+                indent += 1
+        elif op == "endif":
+            indent -= 1
+            emit("}")
         elif op == "unless":
             end = ends[stack[-1]]
             cond = read(args[0])
@@ -233,7 +286,10 @@ def body(
                 raise ValueError("unsupported jump")
         elif op == "set":
             dst, src = args
-            values["v" + dst] = "" if src == "unit_0" else read(src)
+            if reference or src == "unit_0":
+                values["v" + dst] = "" if src == "unit_0" else read(src)
+            else:
+                assign(dst, read(src))
         elif op == "store":
             slot, kind, src = args
             if kind == "unit":
@@ -250,25 +306,36 @@ def body(
             dst, slot, _ = args
             values["v" + dst] = slots[slot]
         elif op in BINARY:
-            dst, x, y = args
-            values["v" + dst] = f"({read(x)} {BINARY[op]} {read(y)})"
+            dst, x, y, *types = args
+            if types and types not in (["u32"], ["f32"]):
+                raise ValueError(f"unsupported operand types {types}")
+            expr = f"({read(x)} {BINARY[op]} {read(y)})"
+            if reference:
+                values["v" + dst] = expr
+            else:
+                assign(dst, expr)
         elif op == "flag":
             dst, x = args
             values["v" + dst] = f"uint({read(x)})"
         elif op == "invoke":
             dst, symbol, *operands = args
-            name = "".join(chr(int(i)) for i in symbol[1:].split("_"))
+            name = (
+                symbol
+                if not reference
+                else "".join(chr(int(i)) for i in symbol[1:].split("_"))
+            )
             if name not in declared:
                 raise ValueError(f"unknown external function {name}")
             signature, template = calls[name]
+            if len(operands) != len(signature.split()) - 1:
+                raise ValueError(f"wrong argument count for {name}")
             expr = template.format(*map(read, operands))
             if signature.startswith("unit"):
                 emit(expr + ";")
                 values["v" + dst] = ""
             else:
-                emit(f"auto v{dst} = {expr};")
-                values["v" + dst] = "v" + dst
-        elif op == "return" and result != "unit":
+                assign(dst, expr)
+        elif op == "return" and (result != "unit" or pc + 1 < len(ops)):
             finish(args[0])
         elif op not in ("alloc", "free", "unreachable", "return"):
             raise ValueError(f"unsupported instruction {op}")
@@ -278,11 +345,14 @@ def body(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
+    parser.add_argument("--mir", type=Path)
     parser.add_argument("--header", action="store_true")
     args = parser.parse_args()
     src = args.source.read_bytes()
     kernel = args.source.stem
     entry, params = {
+        "gdn_activation": (ACTIVATION, ["head", "row"]),
+        "gate_heads": (GATE, ["head", "token", "count", "lane"]),
         "top_mask": (TOP, ["lane", "end", "stride"]),
         "reduce": (REDUCE, ["lane", "n"]),
         "top_token": (TOKEN, ["t", "width", "lane", "simd"]),
@@ -308,11 +378,19 @@ def main():
         "select_eight": (ROUTER, ["row", "lane"]),
     }[kernel]
     declared = bindings(src.decode(), kernel, params)
+    if kernel == "gdn_activation":
+        params = ["pos.x", "pos.y"]
+    elif kernel == "gate_heads":
+        params = ["group.x", "group.y", "groups.y", "lane"]
     code = (
         "#include <metal_stdlib>\nusing namespace metal;\n"
         + entry
         + "\n"
-        + body(lower(src), params, declared)
+        + body(
+            mir_entry(args.mir, kernel, declared) if args.mir else lower(src),
+            params,
+            declared,
+        )
         + "\n}"
     )
     if args.header:
