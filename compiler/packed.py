@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import struct
 
-from specialize import Function, Struct, specialize
+from specialize import Function, Impl, Struct, specialize
 
 SOURCE = b"178810e5606b0129"
 MASK = (1 << 64) - 1
@@ -83,8 +83,8 @@ class Reader:
             return {0: "unit", 1: "bool", 2: "usize", 5: "ptr"}[tag]
         if tag == 6:
             kind = self.number()
-            if kind in (0, 2):
-                return "u8" if kind == 0 else "u32"
+            if kind in (0, 2, 7):
+                return {0: "u8", 2: "u32", 7: "i32"}[kind]
         raise ValueError(f"unsupported packed MIR type {tag}")
 
     def term(self):
@@ -97,21 +97,20 @@ class Reader:
                 self.number(8)
             elif tag == 2:
                 self.count()
-        elif tag == 4:
+        elif tag in (4, 8):
             return (
-                "n"
+                ("n" if tag == 4 else "w")
                 + str(self.number(8))
                 + "".join(f"_{i}" for i in self.sequence(Reader.count))
             )
-        elif tag in (8, 10):
-            if tag == 10:
-                self.count()
-            else:
-                self.number(8)
+        elif tag == 9:
+            return f"p{self.count()}_{self.count()}"
+        elif tag == 10:
+            self.count()
             self.sequence(Reader.count)
         elif tag == 5:
             self.number(8)
-        elif tag in (6, 7, 9):
+        elif tag in (6, 7):
             self.count()
             self.count()
         else:
@@ -143,9 +142,7 @@ class Reader:
             raise ValueError("expected a local address")
         ty = self.ty()
         fields = self.sequence(Reader.field)
-        if len(fields) > 1:
-            raise ValueError("nested field projection")
-        return ptr[1:], ty, fields
+        return ptr[1:], ty, ".".join(fields)
 
     def assign(self, dst):
         tag = self.number()
@@ -162,7 +159,7 @@ class Reader:
         if tag == 13:
             ptr, kind, fields = self.place()
             if fields:
-                return ("field", dst, ptr, fields[0], kind)
+                return ("field", dst, ptr, fields, kind)
             return ("load", dst, ptr, kind)
         if tag == 4:
             cast = self.ty(), self.ty()
@@ -196,9 +193,9 @@ class Reader:
             if (op < 5 or op in (14, 15)) and self.number() != 0:
                 raise ValueError("expected strict integer arithmetic")
             ty = self.ty()
-            if ty == "usize" and op in (0, 1):
-                names[op] = "advance" if op == 0 else "sub"
-            elif ty != "u32" and not (ty == "usize" and op >= 21):
+            if ty == "usize" and op < 5:
+                names[op] = ("advance", "sub", "mul", "div", "rem")[op]
+            elif ty not in ("u32", "usize"):
                 raise ValueError(f"unsupported {ty} binary operation")
             return (names[op], dst, self.operand(), self.operand(), ty)
         raise ValueError(f"unsupported MIR rvalue {tag}")
@@ -217,20 +214,29 @@ class Reader:
             elif tag == 1:
                 ptr, kind, fields = reader.place()
                 if fields:
-                    steps.append(
-                        ("store_field", ptr, fields[0], kind, reader.operand())
-                    )
+                    steps.append(("store_field", ptr, fields, kind, reader.operand()))
                 else:
                     steps.append(("store", ptr, kind, reader.operand()))
             elif tag == 4:
                 dst = str(reader.count())
-                if reader.number() != 0:
+                call_kind = reader.number()
+                if call_kind == 0:
+                    prefix = ("apply", dst)
+                    target = str(reader.number(8))
+                elif call_kind == 1:
+                    prefix = (
+                        "method",
+                        dst,
+                        str(reader.generic_argument()),
+                        str(reader.number(8)),
+                    )
+                    target = str(reader.count())
+                else:
                     raise ValueError("indirect call")
-                callee = str(reader.number(8))
-                callee += "".join(
+                target += "".join(
                     f"_{i}" for i in reader.sequence(Reader.generic_argument)
                 )
-                steps.append(("apply", dst, callee, *reader.sequence(Reader.operand)))
+                steps.append((*prefix, target, *reader.sequence(Reader.operand)))
             elif tag == 6:
                 slot = str(reader.count())
                 steps.append(("alloc", slot, reader.ty()))
@@ -256,8 +262,24 @@ class Reader:
                 raise ValueError(f"unsupported MIR statement {tag}")
         reader.done()
 
+    def method(self):
+        return str(self.number(8)) + "".join(
+            f"_{i}" for i in self.sequence(Reader.count)
+        )
+
     def declaration(self):
-        self.empty("non-type declaration")
+        tag = self.number()
+        if tag == 1:
+            trait = str(self.number(8))
+            arity = self.count()
+            terms = self.sequence(Reader.term)
+            parts = tuple(map(str, self.sequence(Reader.count)))
+            self.empty("implementation constants")
+            methods = tuple(self.sequence(Reader.method))
+            self.done()
+            return Impl(trait, methods, parts, arity, tuple(terms))
+        if tag:
+            raise ValueError("unsupported MIR declaration")
         arity = self.count()
         terms = tuple(self.sequence(Reader.term))
         variants = self.sequence(lambda r: tuple(r.sequence(Reader.ty)))
@@ -299,16 +321,22 @@ def decode(data: bytes) -> list[Function]:
     unit = Reader(file.checked(len(payload) - file.pos - 8))
     functions = {}
     structs = {}
-    for category in (functions, structs):
+    impls = {}
+    for functions_first in (True, False):
         for _ in range(unit.count()):
             ident = str(unit.number(8))
             name = unit.take(unit.count()).decode().split("::")[-1]
-            if ident in functions or ident in structs:
+            if ident in functions or ident in structs or "w" + ident in impls:
                 raise ValueError("duplicate MIR item ID")
             item = Reader(unit.take(unit.number(4)))
-            category[ident] = (
-                item.function(name) if category is functions else item.declaration()
-            )
+            if functions_first:
+                functions[ident] = item.function(name)
+            else:
+                declaration = item.declaration()
+                if isinstance(declaration, Impl):
+                    impls["w" + ident] = declaration
+                else:
+                    structs[ident] = declaration
     unit.empty("foreign names")
     unit.done()
-    return specialize(functions, structs)
+    return specialize(functions, structs, impls)

@@ -105,10 +105,12 @@ make offline
 
 - `make bootstrap-inputs` 用 macOS 自带 Bash 和 BSD 工具执行上游源码生成步骤，构建 ABI 表、逻辑摘要和编译器源码摘要，检查 `.build/bootstrap/bootstrap.crates` 中的依赖顺序。这些输入对应上游 Linux x86-64 基线。
 - `make bootstrap-core` 用原生 AnTT 执行上游 Stage 0 的解析、命名和声明处理，将完整 `library/core/src` 的名称和类型交给参考前端，逐个比较 `kernels/` 和 `state/` 与日常最小 core 导出的 `scalar-v4`。该检查不编译 core 的全部函数体。建议与模型回归串行执行。
-- `make bootstrap-std` 按上游清单依次处理 core、os、access、global、alloc、heap、std 的源码、导入和声明。随后从上游声明表按完整路径提取 [one_fewer](.local/rattle/rattle/library/std/src/collections/btree_map/raw.rt)，将函数体编译成 ARM64 对象，在 C 调用方验证 0、1 和最大 `usize`。这一步只对选取的函数体生成机器码。上游参考前端允许保留部分无法翻译的声明名，全部包完成解析不代表所有函数都能调用。
+- `make bootstrap-std` 依次处理 core、os、access、global、alloc、heap、std。按[完整路径](compiler/Std.antt)提取上游函数体并编译成 ARM64 对象，由 [C 调用方](tests/stdlib.c)检查 B 树、哈希表、向量 I/O 和堆分配器中的整数计算。成功解析的声明缓存到 `.build/names`，上游版本、工具链、源码或前序包变化时重新生成。
+- `make bootstrap-bodies` 用上游 `batch_ends` 和 `translate_batch` 分批翻译七个包的全部条目。可重跑，已保存的 MIR 与跳过原因在 `.build/bodies/<摘要>/`。翻译错误会中止，存在跳过的定义时会继续翻译剩余批次并在最后报错。该目标只生成参考前端的类型化 MIR，不产生完整的 Darwin 标准库。
 - `make antt-host` 使用 Rust nightly-2026-08-15 和上游 Release 配置把 `compiler/antt-facade` 静态链接到 Darwin 程序。需要该版本的 rustup 工具链和 Cargo 依赖缓存，初次构建可能联网。[C 接口](runtime/antt.h) 接收缓存路径、AnTT 前置定义和求值表达式。表达式类型为 `Option (List ℕ)`，按上游约定计算字节。返回所需容量，缓冲区太小时不写入，失败返回 `SIZE_MAX`。测试用返回的两个字节调用原生 `block_col`。
+- 同一目标从固定版本的 `compiler/antt/src/facade.rt` 生成 `.build/antt-host/facade.h` 和 Rust 调用代码。C 调用方可使用全部 125 个函数及 16 个不透明类型的析构入口。`T *` 按值转移所有权，`T **` 借用句柄，借用时不能销毁对象。未转移的对象要调用对应的 `rattle_facade_drop_*` 一次。字符串须为合法 UTF-8，空切片也须使用非空指针。返回的视图依赖原对象，修改或释放前应复制所需内容。回归核对全部导出名，并实际运行公开函数名查询、接口导出、导入和求值。Darwin 使用 `rattle_facade_*` 名称，尚未与正式编译器生成的带哈希符号对照。
 
-[上游正式自举](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)以支持 AVX2 的 Linux x86-64 为基线，构建需要 32 GiB 内存。Mac 端现有的 [ARM64 后端](compiler/arm64.py) 是独立工具。仍需覆盖编译器自身用到的复杂布局、泛型约束、标准库函数体、系统接口和完整的 Rust 调用桥，再在 Darwin 上连续自举两轮。
+[上游正式自举](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)以支持 AVX2 的 Linux x86-64 为基线，构建需要 32 GiB 内存。Mac 端现有的 [ARM64 后端](compiler/arm64.py) 是独立工具。仍需覆盖编译器自身用到的其余布局、泛型约束、标准库函数体和系统接口，并核对正式编译器的 Rust 调用符号，再在 Darwin 上连续自举两轮。
 
 #### 从 MIR 生成本机程序
 
@@ -120,7 +122,7 @@ python3 -B compiler/arm64.py --entry pair_sum tests/frontend/pair.rt -o .build/p
 python3 -B compiler/arm64.py -c state/*.rt -o .build/arm64-state.o
 ```
 
-`.rt` 走参考前端，单个文件可包含结构体、普通函数和泛型函数。`.mir` 只走 [二进制解码器](compiler/packed.py)，要求固定上游版本的 `rattle mir` 输出，检查文件头、分段校验和与类型深度。两种输入共用[实例化和字段拆分](compiler/specialize.py)。同一函数和具体标量类型组合只生成一次。局部结构体按字段拆分为独立的值和栈槽，支持构造、复制、字段读写。当前仅支持单一变体、标量字段，结构体不能跨函数边界。间接调用、动态泛型参数、枚举和自定义二进制布局尚未接入。只编译可信来源的输入，校验和只能检查文件损坏。
+`.rt` 走参考前端，单个文件可包含结构体、普通函数和泛型函数。`.mir` 只走 [二进制解码器](compiler/packed.py)，要求固定上游版本的 `rattle mir` 输出，检查文件头、分段校验和与类型深度。两种输入共用[实例化和字段拆分](compiler/specialize.py)。每组具体类型和 trait 实现只实例化一次，静态方法调用按实现、trait ID 和方法序号解析，支持泛型实现继续调用约束的方法，也可将关联类型用于返回值。单变体结构体按字段自然对齐，支持嵌套、构造、复制、读写和按值传返。整数结构体不超过 16 字节时用一个或两个寄存器，更大的值通过地址传递，返回时由调用方通过 `x8` 提供存储。暂不支持栈上传参、浮点聚合、枚举、自定义布局、间接调用、关联常量和运行时泛型参数。只编译可信来源的输入，校验和只能检查文件损坏。
 
 后端直接生成 AArch64 汇编，交给 Xcode 汇编和链接。`-c` 导出 `rattle_函数名` 的 C ABI 符号，回调由调用方提供。最多 8 个寄存器参数，栈帧按 16 字节对齐，局部槽总计不超过 4080 字节。命令行入口只接受 `u32` 参数并返回一个 `u32`。整数溢出和除零触发陷阱。
 

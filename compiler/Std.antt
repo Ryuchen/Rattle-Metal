@@ -1,16 +1,34 @@
+from Prim.Native.String use ◌++◌
 from RattleReference.Names.Items use Item, Items, listed
 from RattleReference.Prelude use
     String, [], filter, get_or, spells, suc, ◌∷◌, ◌&&◌
 from RattleStage0 use paths_of, translate_batch
 from Scalar use definitions
 
+abbrev body : Items → String → String → String
+body items name path =
+    let matches = λ (it : Item).
+      spells name it.name && spells path (get_or (paths_of items [ it.id ]) 0 []) in
+    elim (filter matches (listed items)) [
+      | [ it ] ↦ elim (translate_batch items it.id (suc it.id)).definitions [
+        | [] ↦ "|untranslated " ++ path
+        | defs ↦ definitions items defs
+      ]
+      | _ ↦ "|missing or ambiguous " ++ path
+    ]
+
 abbrev pub probe : Items → String
 probe items =
-    let matches = λ (it : Item).
-      spells "one_fewer" it.name
-      && spells "std::collections::btree_map::raw::one_fewer"
-           (get_or (paths_of items [ it.id ]) 0 []) in
-    elim (filter matches (listed items)) [
-      | [ it ] ↦ definitions items (translate_batch items it.id (suc it.id)).definitions
-      | _ ↦ "expected one std::collections::btree_map::raw::one_fewer"
-    ]
+    body items "one_fewer" "std::collections::btree_map::raw::one_fewer"
+    ++ body items "alignment" "std::collections::btree_map::block::alignment"
+    ++ body items "has_shortcut" "std::collections::btree_map::block::has_shortcut"
+    ++ body items "rounded" "std::collections::btree_map::room::rounded"
+    ++ body items "should_join" "std::collections::btree_map::merging::should_join"
+    ++ body items "room_in" "std::collections::hash_table::growing::room_in"
+    ++ body items "size_for" "std::collections::hash_table::block::size_for"
+    ++ body items "usable" "std::io::vectored::usable"
+    ++ body items "is_worth_marking" "heap::hints::is_worth_marking"
+    ++ body items "WINDOW" "std::collections::hash_table::WINDOW"
+    ++ body items "MOST" "std::collections::btree_map::node::MOST"
+    ++ body items "FEW" "std::collections::btree_map::merging::FEW"
+    ++ body items "MAX_BUFFERS" "std::io::vectored::MAX_BUFFERS"

@@ -5,6 +5,10 @@ use antt_facade::{Files, Module, Path, Project, Term};
 use std::ffi::{CStr, c_char};
 use std::ptr;
 
+mod facade {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/facade.rs"));
+}
+
 fn path(name: &str) -> Path {
     let mut path = Path::default();
     path.push(name);

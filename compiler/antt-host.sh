@@ -14,6 +14,8 @@ cd .build/antt-host
 ln -sfn "$upstream/antt" antt
 ln -sfn "$upstream/rattle/compiler/antt-facade" facade
 ln -sfn "$root/runtime/antt.rs" bridge.rs
+ln -sfn "$upstream/rattle/compiler/antt/src/facade.rt" facade.rt
+python3 -B "$root/compiler/facade.py"
 cp antt/Cargo.lock Cargo.lock
 awk '
     /^\[\[bin\]\]/ {print "[[example]]"; print "name = \"bridge\""; print "path = \"bridge.rs\""; print "crate-type = [\"staticlib\"]"; skip = 1}

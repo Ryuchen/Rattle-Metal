@@ -42,3 +42,7 @@ compiler/antt-host.sh and runtime/antt.rs adapt bootstrap/steps.sh and
 compiler/antt-facade/tests/libraries.rs from the Rattle revision above.
 The test prelude in tests/antt.c adapts the list definitions from that test.
 Copyright 2026 Anthropic PBC (Apache-2.0).
+
+compiler/facade.py adapts compiler/backend/abi/ffi/foreign/src/shims.rt
+and uses compiler/antt/src/facade.rt from the same Rattle revision.
+Copyright 2026 Anthropic PBC (Apache-2.0).

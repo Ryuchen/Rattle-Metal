@@ -2,10 +2,10 @@ from Prim.Native.String use ◌++◌
 from RattleIeee.Float use Format
 use RattleLanguage.Syntax as Mir
 from RattleReference.Names.Items use Items, item
-from RattleReference.Encoding.BuiltIn use Definition, of_code, of_type
+from RattleReference.Encoding.BuiltIn use Definition, of_code, of_impl, of_type
 from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
-    List, String, Text, [], accepted, digits_of, get_or, length, refused, take, text, zero, ℕ, ◌-◌, ◌∷◌
+    List, String, Text, [], accepted, digits_of, false, get_or, length, none, refused, suc, take, text, zero, ℕ, ◌-◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate
 from RattleReference.Program.Linking use Compiled, no_crates
@@ -20,6 +20,7 @@ num n = decimal (digits_of n)
 
 abbrev ty : Mir.Ty → String
 ty (Mir.int Mir.u32) = "u32"
+ty (Mir.int Mir.i32) = "i32"
 ty (Mir.int Mir.u8) = "u8"
 ty Mir.bool = "bool"
 ty (Mir.float Format.binary32) = "f32"
@@ -57,11 +58,18 @@ arguments _ = "unsupported"
 abbrev term : Mir.Term → String
 term (Mir.type_term t) = ty t
 term (Mir.named_term i xs) = "n" ++ num i ++ indices xs
+term (Mir.impl_term i xs) = "w" ++ num i ++ indices xs
+term (Mir.part_term witness i) = "p" ++ num witness ++ "_" ++ num i
 term _ = "opaque"
 
 abbrev terms_of : List Mir.Term → String
 terms_of [] = ""
 terms_of (t ∷ rest) = " " ++ term t ++ terms_of rest
+
+abbrev projection : Mir.Place → String
+projection (Mir.deref (Mir.copy p) _) = num p ++ " "
+projection (Mir.field_of parent zero index) = projection parent ++ num index ++ "."
+projection _ = "unsupported-place"
 
 mod _ (terms : List Mir.Term) where
   abbrev array_length : ℕ → String
@@ -83,6 +91,8 @@ mod _ (terms : List Mir.Term) where
       ";view " ++ num i ++ operand p ++ " " ++ array_length t
   assign i (Mir.load (Mir.field_of (Mir.deref (Mir.copy p) (Mir.generic _)) zero field)) =
       ";field " ++ num i ++ " " ++ num p ++ " " ++ num field
+  assign i (Mir.load (Mir.field_of parent zero field)) =
+      ";field " ++ num i ++ " " ++ projection parent ++ num field
   assign i (Mir.binary (Mir.sub Mir.strict) Mir.usize x y) =
       ";sub " ++ num i ++ operand x ++ operand y
   assign i (Mir.address_of (Mir.further (Mir.deref p (Mir.int Mir.u8)) index)) =
@@ -95,8 +105,14 @@ mod _ (terms : List Mir.Term) where
   assign i (Mir.address_of (Mir.deref p (Mir.int Mir.u32))) = ";address " ++ num i ++ operand p
   assign i (Mir.binary (Mir.add Mir.strict) Mir.usize x y) =
       ";advance " ++ num i ++ operand x ++ operand y
-  assign i (Mir.binary Mir.eq Mir.usize x y) = ";eq " ++ num i ++ operand x ++ operand y
-  assign i (Mir.binary Mir.lt Mir.usize x y) = ";lt " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary op Mir.usize x y) =
+      let name : String = elim op [
+        | Mir.eq ↦ "eq" | Mir.ne ↦ "ne" | Mir.lt ↦ "lt" | Mir.le ↦ "le" | Mir.gt ↦ "gt" | Mir.ge ↦ "ge"
+        | Mir.bit_and ↦ "and" | Mir.bit_or ↦ "or"
+        | Mir.mul Mir.strict ↦ "mul" | Mir.div Mir.strict ↦ "div" | Mir.rem Mir.strict ↦ "rem"
+        | Mir.shl Mir.strict ↦ "shl" | Mir.shr Mir.strict ↦ "shr"
+        | _ ↦ "unsupported-rvalue"
+      ] in ";" ++ name ++ " " ++ num i ++ operand x ++ operand y
   assign i (Mir.operand x) = ";set " ++ num i ++ operand x
   assign i (Mir.load (Mir.deref (Mir.copy p) t)) = ";load " ++ num i ++ " " ++ num p ++ " " ++ ty t
   assign i (Mir.binary (Mir.mul Mir.strict) (Mir.int Mir.u32) x y) =
@@ -149,10 +165,15 @@ mod _ (items : Items) (terms : List Mir.Term) where
       ";invoke " ++ num i ++ " " ++ symbol (item items fn).name ++ operands xs ++ emit rest
   emit (Mir.seq (Mir.call i (Mir.function fn ts) xs) rest) =
       ";apply " ++ num i ++ " " ++ num fn ++ arguments ts ++ operands xs ++ emit rest
+  emit (Mir.seq (Mir.call i (Mir.method (Mir.known witness) trait method ts) xs) rest) =
+      ";method " ++ num i ++ " " ++ num witness ++ " " ++ num trait ++ " " ++ num method
+        ++ arguments ts ++ operands xs ++ emit rest
   emit (Mir.seq (Mir.with_storage p t inner) rest) =
       ";alloc " ++ num p ++ " " ++ ty t ++ emit inner ++ ";free " ++ num p ++ emit rest
   emit (Mir.seq (Mir.store (Mir.field_of (Mir.deref (Mir.copy p) t) zero field) x) rest) =
       ";store_field " ++ num p ++ " " ++ num field ++ " " ++ ty t ++ operand x ++ emit rest
+  emit (Mir.seq (Mir.store (Mir.field_of parent zero field) x) rest) =
+      ";store_field " ++ projection parent ++ num field ++ operand x ++ emit rest
   emit (Mir.seq (Mir.store (Mir.deref (Mir.copy p) t) x) rest) =
       ";store " ++ num p ++ " " ++ ty t ++ operand x ++ emit rest
   emit (Mir.seq (Mir.assign i value) rest) = assign terms i value ++ emit rest
@@ -165,14 +186,23 @@ encode items f = elim f.generics.parameter_count [
   | _ ↦ "unsupported generics"
 ]
 
+abbrev methods : List (ℕ × List ℕ) → String
+methods [] = ""
+methods ((id, ts) ∷ rest) = " " ++ num id ++ indices ts ++ methods rest
+
 abbrev pub definitions : Items → List Definition → String
 definitions _ [] = ""
-definitions items (of_type id t ∷ rest) =
-    elim t.variants [
-      | [ fields ] ↦ "|type " ++ num id ++ " " ++ num t.generics.parameter_count
-          ++ terms_of t.generics.terms ++ "/" ++ args fields ++ definitions items rest
-      | _ ↦ "|unsupported variants"
-    ]
+definitions items (of_impl id impl ∷ rest) =
+    "|impl " ++ num id ++ " " ++ num impl.trait ++ " " ++ num impl.generics.parameter_count
+        ++ terms_of impl.generics.terms ++ "/" ++ indices impl.parts ++ "/" ++ methods impl.methods
+        ++ definitions items rest
+definitions items (of_type id record {
+    generics = gs; variants = [ fields ]; hides_niche = false;
+    repr = record { orders = []; discriminants = []; tag = none; align = suc zero; valid = none }
+  } ∷ rest) =
+    "|type " ++ num id ++ " " ++ num gs.parameter_count
+        ++ terms_of gs.terms ++ "/" ++ args fields ++ definitions items rest
+definitions _ (of_type _ _ ∷ _) = "|unsupported aggregate representation"
 definitions items (of_code id f ∷ rest) =
     "|fn " ++ num id ++ " " ++ symbol (item items id).name ++ " " ++ ty f.result
       ++ " " ++ num f.generics.parameter_count ++ terms_of f.generics.terms

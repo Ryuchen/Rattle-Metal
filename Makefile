@@ -89,16 +89,24 @@ ARM64 := compiler/arm64.py compiler/packed.py compiler/specialize.py compiler/gr
 .PHONY: antt-host
 antt-host: .build/antt-qsa.o
 	bash compiler/antt-host.sh
-	xcrun clang -arch arm64 -Wall -Wextra -Werror -Iruntime tests/antt.c $< .build/antt-host/target/release/examples/libbridge.a -o .build/antt-probe
+	xcrun clang -arch arm64 -Wall -Wextra -Werror -Iruntime -I.build/antt-host tests/antt.c $< .build/antt-host/target/release/examples/libbridge.a -o .build/antt-probe
+	python3 -B tests/verify_facade.py .build/antt-host/facade.h .build/antt-probe
 	.build/antt-probe .build/antt-host/cache
 
 .build/antt-qsa.o: tests/frontend/qsa.rt $(ARM64)
 	python3 -B compiler/arm64.py -c $< -o $@
 
 .PHONY: arm64 formal-arm64 state-check
-arm64: .build/darwin
+arm64: .build/darwin .build/aggregates
 	.build/darwin
+	.build/aggregates
 	PYTHONPATH=compiler python3 -B tests/test_arm64.py
+
+.build/aggregates.o: tests/frontend/nested.rt tests/frontend/traits.rt $(ARM64)
+	python3 -B compiler/arm64.py -c $(filter %.rt,$^) -o $@
+
+.build/aggregates: tests/aggregates.c .build/aggregates.o
+	xcrun clang -arch arm64 -Wall -Wextra -Werror $^ -o $@
 
 .build/darwin: tests/darwin.c runtime/darwin.c runtime/darwin.h
 	@mkdir -p .build
@@ -142,13 +150,16 @@ state-check: .build/state
 examples:
 	$(ANTT) check --no-cache $(RATTLE)/antt/lib/native/src/OmegaExamples.antt
 
-.PHONY: setup-bootstrap bootstrap-inputs bootstrap-core bootstrap-std
+.PHONY: setup-bootstrap bootstrap-inputs bootstrap-core bootstrap-std bootstrap-bodies
 setup-bootstrap: setup
 	git -C $(RATTLE) sparse-checkout add antt x86-model rattle/bazel rattle/bootstrap rattle/compiler rattle/library rattle/logic rattle/third_party
 
 bootstrap-inputs:
 	@test "$$(git -C $(RATTLE) rev-parse HEAD)" = "$(REV)" && git -C $(RATTLE) diff --exit-code HEAD -- antt rattle x86-model
 	bash compiler/inputs.sh
+
+bootstrap-bodies: bootstrap-inputs
+	python3 -B compiler/stage0.py --bodies
 
 bootstrap-std: bootstrap-inputs
 	python3 -B compiler/stage0.py --std

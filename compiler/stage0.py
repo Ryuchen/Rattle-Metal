@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from rattle/reference/stage0/stage0.sh and rattle/bootstrap/modules.sh.
 import argparse
+import hashlib
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -131,9 +133,60 @@ def compile_std(work: Path, crates: list[str], items: str):
     link(reference(ir), {}, ROOT / ".build/stdlib.o", "", True)
 
 
+def translate_library(work: Path, imports: str, scopes: list, digest: str):
+    src = work / "src"
+    cache = ROOT / ".build/bodies" / digest
+    cache.mkdir(parents=True, exist_ok=True)
+    start = 0
+    skipped = []
+    module = src / "Batches.antt"
+    with (src / "Lib.antt").open("a") as out:
+        out.write("pub mod Batches\n")
+    for crates, items in scopes:
+        uses = "".join(f"from Build.{dep} use value as {dep}\n" for dep in crates)
+        header = imports + uses
+        module.write_text(
+            header + f"abbrev pub value : List ℕ\nvalue = batch_ends 30000 {items}\n"
+        )
+        ends = evaluate_module(module, "value")
+        if not re.fullmatch(r"(?:\d+\s*∷\s*)+\[\]\s*", ends):
+            raise ValueError(f"unexpected batch boundaries: {ends[:100]}")
+        cuts = [int(x) for x in re.findall(r"\d+", ends) if int(x) > start]
+        if not cuts:
+            raise ValueError(f"no items in {crates[-1]}")
+        for end in cuts:
+            path = cache / f"{crates[-1]}-{start}-{end}.antt"
+            if not path.exists():
+                module.write_text(
+                    header
+                    + f"abbrev pub value : Translated\nvalue = translate_batch {items} {start} {end}\n"
+                )
+                value = evaluate_module(module, "value")
+                if not value.startswith("record {failures = [];"):
+                    raise ValueError(f"{path.name}: {value[:300]}")
+                staged = work / path.name
+                staged.write_text(
+                    imports
+                    + "abbrev pub value : Translated\nvalue = "
+                    + re.sub(r" \{s = [^{}]*\}", "", value)
+                )
+                staged.replace(path)
+            if "failures = []; skipped = [];" not in path.read_text():
+                skipped.append(path.name)
+                print("skipped definitions in", path.name, flush=True)
+            print(f"{crates[-1]} MIR {start}..{end} of {cuts[-1]}", flush=True)
+            start = end
+    if skipped:
+        raise ValueError(
+            f"inspect skipped definitions in {cache}: {', '.join(skipped)}"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--std", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--std", action="store_true")
+    mode.add_argument("--bodies", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
         work = Path(tmp)
@@ -159,15 +212,28 @@ def main():
             evaluate(module, "Parsed", "parse_pieces [ " + ", ".join(batch) + " ]")
 
         manifest = ["core library/core/src/lib.rt"]
-        if args.std:
+        if args.std or args.bodies:
             manifest = (
                 (ROOT / ".build/bootstrap/bootstrap.crates").read_text().splitlines()
             )
+        revision = subprocess.check_output(["git", "-C", RATTLE, "rev-parse", "HEAD"])
+        inputs = hashlib.sha256(revision)
+        for source in (
+            Path(__file__),
+            PROJECT,
+            PROJECT.parent / "Darwin.antt",
+            PROJECT.parent / "darwin.py",
+            ROOT / ".local/antt",
+        ):
+            inputs.update(hashlib.sha256(source.read_bytes()).digest())
+        cache = ROOT / ".build/names"
+        cache.mkdir(exist_ok=True)
         limits = "(record { max_type_depth = DEFAULT_TYPE_DEPTH })"
         effort = "(record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })"
         items = f"(no_items {limits} {effort})"
         every = "(λ _. no_item)"
         crates = []
+        scopes = []
         (src / "Lib.antt").touch()
         for row in manifest:
             name, root, *deps = row.split()
@@ -176,28 +242,55 @@ def main():
                 raise FileNotFoundError(f"{root} missing, run make setup-bootstrap")
             module = name.capitalize()
             batches = list(pieces(folder))
-            names = [f"Syntax{module}{i}" for i in range(len(batches))]
-            with (src / "Lib.antt").open("a") as out:
-                out.writelines(f"pub mod {part}\n" for part in names)
+            inputs.update(row.encode())
+            for batch in batches:
+                for piece in batch:
+                    inputs.update(hashlib.sha256(piece.encode()).digest())
+            saved = cache / f"{module}-{inputs.hexdigest()}.antt"
+            target = src / f"{module}.antt"
+            if saved.exists():
+                shutil.copyfile(saved, target)
+                with (src / "Lib.antt").open("a") as out:
+                    out.write(f"pub mod {module}\n")
+                print("Reuse", module, flush=True)
+            else:
+                names = [f"Syntax{module}{i}" for i in range(len(batches))]
+                with (src / "Lib.antt").open("a") as out:
+                    out.writelines(f"pub mod {part}\n" for part in names)
 
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                list(pool.map(parse, names, batches))
-            deps_text = "".join(f'text "{dep}" ∷ ' for dep in deps) + "[]"
-            crate = f'{items} (record {{ name = text "{name}"; dependencies = {deps_text}; files = [] }}) (files_of [ {", ".join(names)} ])'
-            imported = f"Imported{module}"
-            evaluate(imported, "Named", f"import_crate {crate} []", names + crates)
-            evaluate(
-                module, "Named", f"finish_crate {items} {imported}", [imported, *crates]
-            )
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    list(pool.map(parse, names, batches))
+                deps_text = "".join(f'text "{dep}" ∷ ' for dep in deps) + "[]"
+                crate = f'{items} (record {{ name = text "{name}"; dependencies = {deps_text}; files = [] }}) (files_of [ {", ".join(names)} ])'
+                imported = f"Imported{module}"
+                if sum(len(piece) for batch in batches for piece in batch) < 400000:
+                    evaluate(module, "Named", f"name_crate {crate} []", names + crates)
+                else:
+                    evaluate(
+                        imported, "Named", f"import_crate {crate} []", names + crates
+                    )
+                    evaluate(
+                        module,
+                        "Named",
+                        f"finish_crate {items} {imported}",
+                        [imported, *crates],
+                    )
+                staged = work / saved.name
+                shutil.copyfile(target, staged)
+                staged.replace(saved)
             crates.append(module)
             every = f"(then_named {every} {module})"
             items = f"(items_of {every} {module})"
+            scopes.append((tuple(crates), items))
             if name == "std":
                 break
-        if args.std:
+        if args.std or args.bodies:
             if crates != ["Core", "Os", "Access", "Global", "Alloc", "Heap", "Std"]:
                 raise ValueError(f"unexpected standard library crates: {crates}")
-            compile_std(work, crates, items)
+            if args.bodies:
+                translate_library(work, imports, scopes, inputs.hexdigest())
+            else:
+                compile_std(work, crates, items)
         else:
             with (src / "Lib.antt").open("a") as out:
                 out.write("pub mod Kernels\n")

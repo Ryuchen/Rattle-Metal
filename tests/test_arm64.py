@@ -21,6 +21,21 @@ EXAMPLE = HEADER + bytes.fromhex(
 DRIVER = [sys.executable, "-B", "compiler/arm64.py"]
 
 
+def sequence(*items):
+    data = b"".join(items)
+    return bytes([len(items) + 1]) + len(data).to_bytes(4, "little") + data
+
+
+def item(ident, name, data):
+    return (
+        ident.to_bytes(8, "little")
+        + bytes([len(name)])
+        + name
+        + len(data).to_bytes(4, "little")
+        + data
+    )
+
+
 class Native(unittest.TestCase):
     def test_packed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,19 +123,6 @@ class Native(unittest.TestCase):
             )
 
     def test_packed_struct(self):
-        def sequence(*items):
-            data = b"".join(items)
-            return bytes([len(items) + 1]) + len(data).to_bytes(4, "little") + data
-
-        def item(ident, name, data):
-            return (
-                ident.to_bytes(8, "little")
-                + bytes([len(name)])
-                + name
-                + len(data).to_bytes(4, "little")
-                + data
-            )
-
         u32 = bytes.fromhex("0602")
         t = bytes.fromhex("0900")
         pair = bytes.fromhex("0901")
@@ -172,6 +174,59 @@ class Native(unittest.TestCase):
                 [*DRIVER, "--entry", "second", source, "-o", target], check=True
             )
             self.assertEqual(subprocess.check_output([target, "11", "31"]), b"31\n")
+
+    def test_packed_trait(self):
+        def ident(value):
+            return value.to_bytes(8, "little")
+
+        u32 = bytes.fromhex("0602")
+        score = (
+            bytes(2)
+            + sequence(u32)
+            + u32
+            + bytes(2)
+            + sequence(bytes.fromhex("0d0000"))
+        )
+        terms = sequence(b"\x08" + ident(3) + b"\0")
+        declaration = b"\1" + ident(4) + bytes(4) + sequence(ident(2) + b"\0")
+
+        def dispatch(trait):
+            call = (
+                bytes.fromhex("0401010000")
+                + ident(trait)
+                + bytes(2)
+                + sequence(bytes(2))
+            )
+            body = (
+                b"\0"
+                + terms
+                + sequence(u32)
+                + u32
+                + sequence(u32)
+                + b"\0"
+                + sequence(call, bytes.fromhex("0d0001"))
+            )
+            unit = (
+                b"\2"
+                + item(1, b"dispatch", body)
+                + item(2, b"score", score)
+                + b"\1"
+                + item(3, b"impl", declaration)
+                + b"\0"
+            )
+            return HEADER + unit + checksum(unit)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "dispatch.mir")
+            target = Path(tmp, "dispatch")
+            command = [*DRIVER, "--entry", "dispatch", source, "-o", target]
+            source.write_bytes(dispatch(4))
+            subprocess.run(command, check=True)
+            self.assertEqual(subprocess.check_output([target, "31"]), b"31\n")
+            source.write_bytes(dispatch(5))
+            error = subprocess.run(command, capture_output=True, check=False)
+            self.assertNotEqual(error.returncode, 0)
+            self.assertIn(b"trait witness mismatch", error.stderr)
 
     def test_darwin(self):
         with tempfile.TemporaryDirectory() as tmp:

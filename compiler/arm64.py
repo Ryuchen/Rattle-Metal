@@ -7,7 +7,7 @@ from pathlib import Path
 from group import externs
 from packed import decode
 from scalar import ROOT, lower
-from specialize import SCALARS, WIDTH, Function, Struct, specialize
+from specialize import MAX_SLOTS, SCALARS, WIDTH, Function, Impl, Struct, specialize
 
 COMPARE = {"lt": "lo", "le": "ls", "gt": "hi", "ge": "hs", "eq": "eq", "ne": "ne"}
 LOGIC = {"and": "and", "or": "orr", "xor": "eor"}
@@ -28,10 +28,22 @@ def reference(ir: str) -> list[Function]:
         raise ValueError(error)
     functions = {}
     structs = {}
+    impls = {}
     for entry in entries:
         signature, *body = entry.split(";")
         header, *sections = signature.split("/")
         kind, ident, *args = header.split()
+        if kind == "impl":
+            trait, arity, *terms = args
+            parts, methods = sections
+            impls["w" + ident] = Impl(
+                trait,
+                tuple(methods.split()),
+                tuple(parts.split("_")[1:]),
+                int(arity),
+                tuple(terms),
+            )
+            continue
         if kind == "type":
             arity, *terms = args
             structs[ident] = Struct(
@@ -59,14 +71,12 @@ def reference(ir: str) -> list[Function]:
             int(arity),
             tuple(terms),
         )
-    return specialize(functions, structs)
+    return specialize(functions, structs, impls)
 
 
 def assembly(fn: Function, signatures: dict) -> str:
-    if (
-        len(fn.params) > 8
-        or not set(fn.params) <= SCALARS
-        or fn.result not in SCALARS | {"unit"}
+    if len(fn.params) > 8 or any(
+        ty not in SCALARS and i not in fn.aggregates for i, ty in enumerate(fn.params)
     ):
         raise ValueError(f"unsupported Darwin ABI for {fn.name}")
     slots = {}
@@ -84,7 +94,7 @@ def assembly(fn: Function, signatures: dict) -> str:
 
     def slot(key):
         index = slots.setdefault(key, len(slots))
-        if index >= 510:
+        if index >= MAX_SLOTS:
             raise ValueError("ARM64 frame too large")
         return f"[sp, #{8 * index}]"
 
@@ -157,8 +167,71 @@ def assembly(fn: Function, signatures: dict) -> str:
         branch(target if kind == "block" else None, conditional)
         return target
 
-    for i, kind in enumerate(fn.params):
-        put(str(i), kind, i)
+    def transfer(index, kind, position, *, outgoing, result=False):
+        check_local(index, kind)
+        if int(index) not in fn.aggregates:
+            raise ValueError(f"unsupported aggregate type {kind}")
+        shape, fields = fn.aggregates[int(index)]
+        indirect = shape.size > 16
+        words = 1 if indirect else (shape.size + 7) // 8
+        if position + words > 8:
+            raise ValueError("aggregate parameter spills to stack")
+        if result and indirect:
+            if outgoing:
+                emit(f"ldr x8, {slot('return_address')}")
+            else:
+                buffer_address(8, shape.size)
+            position = 8
+        elif outgoing and indirect:
+            buffer_address(position, shape.size)
+        elif outgoing:
+            for reg in range(position, position + words):
+                emit(f"mov x{reg}, #0")
+        for local, (offset, ty) in zip(fields, shape.leaves):
+            if outgoing:
+                get("v" + local, 9, ty)
+            if indirect:
+                instruction = "str" if outgoing else "ldr"
+                if WIDTH[ty] <= 8:
+                    instruction += "b"
+                emit(f"{instruction} {register(ty, 9)}, [x{position}, #{offset}]")
+            else:
+                word = position + offset // 8
+                operation = f"bfi x{word}, x9" if outgoing else f"ubfx x9, x{word}"
+                emit(f"{operation}, #{8 * (offset % 8)}, #{WIDTH[ty]}")
+            if not outgoing:
+                put(local, ty)
+        return position + words
+
+    def buffer_address(reg, size):
+        key = ("buffer", reg, size)
+        if key not in slots:
+            for word in range((size + 7) // 8):
+                slot(key if word == 0 else (key, word))
+        emit(f"add x{reg}, sp, #{slots[key] * 8}")
+
+    def arguments(params, operands=None):
+        position = 0
+        for i, kind in enumerate(params):
+            if position >= 8:
+                raise ValueError("stack parameters are not supported")
+            value = operands[i] if operands is not None else f"v{i}"
+            if kind in SCALARS:
+                if operands is None:
+                    put(str(i), kind, position)
+                else:
+                    get(value, position, kind)
+                position += 1
+            else:
+                if not value.startswith("v"):
+                    raise ValueError("expected an aggregate argument")
+                position = transfer(
+                    value[1:], kind, position, outgoing=operands is not None
+                )
+
+    if fn.result not in SCALARS | {"unit"}:
+        emit(f"str x8, {slot('return_address')}")
+    arguments(fn.params)
     for pc, (op, *args) in enumerate(fn.steps):
         label = f"L_{fn.name}_{pc}"
         if op in ("block", "loop"):
@@ -239,12 +312,27 @@ def assembly(fn: Function, signatures: dict) -> str:
             params, result = signatures[name]
             if len(params) != len(operands) or len(params) > 8:
                 raise ValueError("invalid call arity")
-            for i, (value, kind) in enumerate(zip(operands, params)):
-                get(value, i, kind)
+            arguments(params, operands)
+            aggregate = result not in SCALARS | {"unit"}
+            if aggregate:
+                check_local(dst, result)
+                if int(dst) not in fn.aggregates:
+                    raise ValueError("missing result layout")
+                shape = fn.aggregates[int(dst)][0]
+                if shape.size > 16:
+                    buffer_address(8, shape.size)
             emit("bl _rattle_" + name)
-            put(dst, result, 0)
+            if aggregate:
+                transfer(dst, result, 0, outgoing=False, result=True)
+            else:
+                put(dst, result, 0)
         elif op == "return":
-            get(args[0], 0, fn.result)
+            if fn.result in SCALARS | {"unit"}:
+                get(args[0], 0, fn.result)
+            else:
+                if not args[0].startswith("v"):
+                    raise ValueError("expected aggregate return")
+                transfer(args[0][1:], fn.result, 0, outgoing=True, result=True)
             branch(None)
             emit("b L_" + fn.name + "_return")
         else:
@@ -252,7 +340,11 @@ def assembly(fn: Function, signatures: dict) -> str:
                 raise ValueError(f"unsupported ARM64 instruction {op}")
             dst, x, y, *declared = args
             kind = get(x, 9, *declared)
-            get(y, 10, kind)
+            if op in ("shl", "shr"):
+                if get(y, 10) not in ("i32", "u32", "usize", "u8"):
+                    raise ValueError("expected integer shift amount")
+            else:
+                get(y, 10, kind)
             if op in ("advance", "sub"):
                 if kind != "usize":
                     raise ValueError("expected usize operands")
@@ -260,34 +352,41 @@ def assembly(fn: Function, signatures: dict) -> str:
                 emit(("b.hs " if op == "advance" else "b.lo ") + trap)
                 put(dst, kind)
                 continue
-            if kind != "u32" and not (kind == "usize" and op in COMPARE):
+            if kind not in ("u32", "usize"):
                 raise ValueError(f"unsupported {kind} operands for {op}")
+            xreg, yreg, tmp = (register(kind, i) for i in (9, 10, 11))
             if op in COMPARE:
-                emit(f"cmp {register(kind, 9)}, {register(kind, 10)}")
+                emit(f"cmp {xreg}, {yreg}")
                 emit("cset w9, " + COMPARE[op])
             elif op in LOGIC:
-                emit(LOGIC[op] + " w9, w9, w10")
-            elif op in ("add32", "sub32"):
+                emit(f"{LOGIC[op]} {xreg}, {xreg}, {yreg}")
+            elif op in ("add32", "sub32") and kind == "u32":
                 emit(op[:3] + "s w9, w9, w10")
                 emit(("b.hs " if op == "add32" else "b.lo ") + trap)
-            elif op == "mul32":
+            elif op == "mul32" and kind == "u32":
                 emit("umull x9, w9, w10")
                 emit("lsr x11, x9, #32")
                 emit("cbnz x11, " + trap)
-            elif op in ("div32", "rem32"):
-                emit("cbz w10, " + trap)
-                if op == "div32":
-                    emit("udiv w9, w9, w10")
+            elif op == "mul" and kind == "usize":
+                emit("umulh x11, x9, x10")
+                emit("cbnz x11, " + trap)
+                emit("mul x9, x9, x10")
+            elif op in ("div32", "rem32", "div", "rem") and op.endswith("32") == (
+                kind == "u32"
+            ):
+                emit(f"cbz {yreg}, {trap}")
+                if op.startswith("div"):
+                    emit(f"udiv {xreg}, {xreg}, {yreg}")
                 else:
-                    emit("udiv w11, w9, w10")
-                    emit("msub w9, w11, w10, w9")
+                    emit(f"udiv {tmp}, {xreg}, {yreg}")
+                    emit(f"msub {xreg}, {tmp}, {yreg}, {xreg}")
             elif op in ("shl", "shr"):
-                emit("cmp w10, #32")
+                emit(f"cmp x10, #{WIDTH[kind]}")
                 emit("b.hs " + trap)
-                emit(("lsl" if op == "shl" else "lsr") + " w9, w9, w10")
+                emit(("lsl" if op == "shl" else "lsr") + f" {xreg}, {xreg}, {yreg}")
             else:
                 raise ValueError(f"unsupported ARM64 instruction {op}")
-            put(dst, "bool" if op in COMPARE else "u32")
+            put(dst, "bool" if op in COMPARE else kind)
     if (
         initialized is not None
         or blocks

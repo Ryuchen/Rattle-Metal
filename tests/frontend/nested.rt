@@ -1,0 +1,33 @@
+pub struct Point<T> { pub row: T, pub col: T }
+pub struct Span<T> { pub head: u8, pub point: Point<T>, pub length: usize }
+pub fn select(row: u32, col: u32, n: usize) -> u32 {
+    let p = Point { row: row, col: col };
+    let mut range = Span { head: 1u8, point: p, length: n };
+    if range.length < 10usize { range.point.col = row; }
+    range.point.col
+}
+
+pub fn from_span(span: Span<u32>, fallback: u32) -> u32 {
+    if span.length < 10usize { return fallback; }
+    span.point.col
+}
+
+pub fn from_point(p: Point<u32>) -> u32 { p.row + p.col }
+
+pub fn to_point(row: u32, col: u32) -> Point<u32> {
+    Point { row: row, col: col }
+}
+
+pub fn to_span(p: Point<u32>, n: usize) -> Span<u32> {
+    Span { head: 3u8, point: p, length: n }
+}
+
+pub fn round_trip(row: u32, col: u32, n: usize) -> u32 {
+    from_span(to_span(to_point(row, col), n), row)
+}
+
+pub struct Entry { pub key: usize, pub point: Point<u32> }
+
+pub fn make_entry(key: usize, p: Point<u32>) -> Entry { Entry { key: key, point: p } }
+
+pub fn entry_value(entry: Entry) -> usize { entry.key + (entry.point.col as usize) }

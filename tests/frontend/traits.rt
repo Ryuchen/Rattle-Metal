@@ -1,0 +1,29 @@
+pub trait Score {
+    fn score(self) -> u32;
+}
+impl Score for u32 {
+    fn score(self) -> u32 { self + 1 }
+}
+impl Score for bool {
+    fn score(self) -> u32 { if self { 8 } else { 4 } }
+}
+fn evaluate<T: Score>(value: T) -> u32 { value.score() }
+pub fn score_sum(a: u32, b: u32) -> u32 { evaluate(a) + evaluate(a < b) }
+
+pub struct Boxed<T> { pub item: T }
+impl<T: Score> Score for Boxed<T> {
+    fn score(self) -> u32 { self.item.score() }
+}
+
+pub fn score_wrapped(a: u32) -> u32 { evaluate(Boxed { item: a }) }
+
+pub trait Read {
+    type Item;
+    fn read(self) -> Self::Item;
+}
+impl Read for u32 {
+    type Item = usize;
+    fn read(self) -> usize { self as usize }
+}
+fn project<T: Read>(value: T) -> T::Item { value.read() }
+pub fn to_size(value: u32) -> usize { project(value) }
