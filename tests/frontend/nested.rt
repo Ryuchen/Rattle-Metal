@@ -146,3 +146,11 @@ pub fn sum_after_call(f: fn(u32) -> u32, p: &Point<u32>) -> u32 {
     let result = f(p.row);
     result + p.col
 }
+
+pub fn wide(a: u64, b: u64) -> u64 { ((a * b + 9) / 3) ^ b }
+pub fn below(a: i8, b: i8) -> bool { a < b }
+pub fn invert(a: u8) -> u8 { !a }
+pub fn allowed(a: bool, b: bool) -> bool { a & !b }
+pub fn signed_product(a: i64, b: i64) -> i64 { a * b }
+pub fn delta(a: i16, b: i16) -> i16 { a - b }
+pub fn increase(a: u8, b: u8) -> u8 { a + b }

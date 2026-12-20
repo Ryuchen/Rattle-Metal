@@ -16,6 +16,8 @@ static void *worker(void *parent) {
 }
 
 int main(void) {
+    assert(rattle_global_allocate(8, 0).error == 1);
+    assert(rattle_global_allocate(8, 3).error == 1);
     assert(rattle_page_size() == (u32)getpagesize());
     assert(!rattle_map_scratch(0));
     uintptr_t address = rattle_map_scratch(rattle_page_size());

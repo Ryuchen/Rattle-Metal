@@ -1,0 +1,15 @@
+unsafe extern "Rattle" {
+    safe fn clear_budget();
+    safe fn consume_budget();
+    safe fn count_token(id: u32);
+}
+
+pub fn confirm_token(id: u32, limited: u32, adjusted: u32) -> u32 {
+    if id == 248069 {
+        clear_budget();
+    } else {
+        if limited == 1 { consume_budget(); }
+    }
+    if adjusted == 1 { count_token(id); }
+    id
+}

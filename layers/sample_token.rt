@@ -1,0 +1,34 @@
+unsafe extern "Rattle" {
+    safe fn constrained_token() -> u32;
+    safe fn maximum() -> u32;
+    safe fn rank_candidates(count: u32);
+    safe fn below_min(index: u32) -> u32;
+    safe fn begin_cutoff(count: u32);
+    safe fn subtract_mass(index: u32) -> u32;
+    safe fn draw(count: u32) -> u32;
+    safe fn report_token(id: u32) -> u32;
+}
+
+pub fn sample_token(width: u32, top_k: u32, close: u32, constrained: u32,
+                    deterministic: u32, trim: u32) -> u32 {
+    if close == 1 { return report_token(248069); }
+    if constrained == 1 { return report_token(constrained_token()); }
+    if deterministic == 1 { return report_token(maximum()); }
+    let mut k = top_k;
+    if k == 0 { k = width; }
+    rank_candidates(k);
+    if trim == 1 {
+        while k > 1 {
+            if below_min(k - 1) == 0 { break; }
+            k = k - 1;
+        }
+    }
+    begin_cutoff(k);
+    let mut n = 0;
+    while n < k {
+        let more = subtract_mass(n);
+        n = n + 1;
+        if more == 0 { break; }
+    }
+    report_token(draw(n))
+}

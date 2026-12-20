@@ -137,18 +137,17 @@ mod _ (terms : List Mir.Term) where
       ";sub " ++ num i ++ operand x ++ operand y
   assign i (Mir.address_of (Mir.further (Mir.deref p (Mir.int Mir.u8)) index)) =
       ";offset " ++ num i ++ operand p ++ operand index
-  assign i (Mir.address_of (Mir.deref p (Mir.int Mir.u8))) = ";address " ++ num i ++ operand p
   assign i (Mir.cast (Mir.int Mir.u32) (Mir.int Mir.u8) x) = ";byte " ++ num i ++ operand x
   assign i (Mir.cast (Mir.int Mir.u32) Mir.usize x) = ";widen " ++ num i ++ operand x
   assign i (Mir.address_of (Mir.element_of (Mir.deref p (Mir.generic t)) index)) =
       ";element " ++ num i ++ operand p ++ operand index ++ " " ++ array_length t
-  assign i (Mir.address_of (Mir.deref p (Mir.int Mir.u32))) = ";address " ++ num i ++ operand p
+  assign i (Mir.address_of (Mir.deref p _)) = ";address " ++ num i ++ operand p
   assign i (Mir.binary (Mir.add Mir.strict) Mir.usize x y) =
       ";advance " ++ num i ++ operand x ++ operand y
   assign i (Mir.binary op Mir.usize x y) =
       let name : String = elim op [
         | Mir.eq ↦ "eq" | Mir.ne ↦ "ne" | Mir.lt ↦ "lt" | Mir.le ↦ "le" | Mir.gt ↦ "gt" | Mir.ge ↦ "ge"
-        | Mir.bit_and ↦ "and" | Mir.bit_or ↦ "or"
+        | Mir.bit_and ↦ "and" | Mir.bit_or ↦ "or" | Mir.bit_xor ↦ "xor"
         | Mir.mul Mir.strict ↦ "mul" | Mir.div Mir.strict ↦ "div" | Mir.rem Mir.strict ↦ "rem"
         | Mir.shl Mir.strict ↦ "shl" | Mir.shr Mir.strict ↦ "shr"
         | _ ↦ "unsupported-rvalue"
@@ -181,11 +180,27 @@ mod _ (terms : List Mir.Term) where
       ] in ";" ++ name ++ " " ++ num i ++ operand x ++ operand y
   assign i (Mir.binary op (Mir.int Mir.u32) x y) =
       let name : String = elim op [
-        | Mir.le ↦ "le" | Mir.gt ↦ "gt" | Mir.bit_and ↦ "and" | Mir.bit_or ↦ "or"
+        | Mir.ne ↦ "ne" | Mir.le ↦ "le" | Mir.gt ↦ "gt" | Mir.bit_and ↦ "and" | Mir.bit_or ↦ "or" | Mir.bit_xor ↦ "xor"
         | Mir.sub Mir.strict ↦ "sub32" | Mir.rem Mir.strict ↦ "rem32"
         | Mir.shl Mir.strict ↦ "shl" | Mir.shr Mir.strict ↦ "shr"
         | _ ↦ "unsupported-rvalue"
       ] in ";" ++ name ++ " " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary op t x y) =
+      let name : String = elim op [
+        | Mir.eq ↦ "eq" | Mir.ne ↦ "ne" | Mir.lt ↦ "lt" | Mir.le ↦ "le" | Mir.gt ↦ "gt" | Mir.ge ↦ "ge"
+        | Mir.bit_and ↦ "and" | Mir.bit_or ↦ "or" | Mir.bit_xor ↦ "xor"
+        | Mir.add Mir.strict ↦ "advance" | Mir.sub Mir.strict ↦ "sub"
+        | Mir.mul Mir.strict ↦ "mul" | Mir.div Mir.strict ↦ "div" | Mir.rem Mir.strict ↦ "rem"
+        | Mir.shl Mir.strict ↦ "shl" | Mir.shr Mir.strict ↦ "shr"
+        | _ ↦ "unsupported-rvalue"
+      ] in ";" ++ name ++ " " ++ num i ++ operand x ++ operand y ++ " " ++ ty t
+  assign i (Mir.unary Mir.not t x) = ";not " ++ num i ++ operand x ++ " " ++ ty t
+  assign i (Mir.intrinsic Mir.addr [ p ]) = ";addr " ++ num i ++ operand p
+  assign i (Mir.intrinsic Mir.expose_provenance [ p ]) = ";addr " ++ num i ++ operand p
+  assign i (Mir.intrinsic Mir.with_addr [ p, n ]) = ";with_addr " ++ num i ++ operand p ++ operand n
+  assign i (Mir.intrinsic Mir.with_exposed_provenance [ n ]) = ";from_addr " ++ num i ++ operand n
+  assign i (Mir.intrinsic Mir.offset [ p, n ]) = ";ptr_offset " ++ num i ++ operand p ++ operand n
+  assign i (Mir.intrinsic Mir.distance [ p, q ]) = ";distance " ++ num i ++ operand p ++ operand q
   assign i (Mir.construct t v fields) =
       ";construct " ++ num i ++ " " ++ ty t ++ " " ++ num v ++ operands fields
   assign i (Mir.extract x v field) =

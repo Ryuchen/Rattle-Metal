@@ -1,0 +1,23 @@
+unsafe extern "Rattle" {
+    safe fn last_use(slot: u32) -> u32;
+    safe fn fits(slot: u32) -> u32;
+    safe fn smaller(slot: u32, best: u32) -> u32;
+}
+
+pub fn graph_slot(count: u32, completed: u32) -> u32 {
+    let mut best = count;
+    let mut slot = 0;
+    while slot < count {
+        if last_use(slot) < completed {
+            if fits(slot) == 1 {
+                if best == count {
+                    best = slot;
+                } else {
+                    if smaller(slot, best) == 1 { best = slot; }
+                }
+            }
+        }
+        slot = slot + 1;
+    }
+    best
+}

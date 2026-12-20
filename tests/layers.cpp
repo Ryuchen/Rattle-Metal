@@ -5,7 +5,39 @@ static unsigned front, hidden, state, captured, restored, finished;
 static unsigned convolution, checkpoint, next_state, kv_writes;
 
 static unsigned visits, taps, submissions, conv_rows, delta_rows, ple_rows;
+static int budget = 1;
+static unsigned tokens[4], counted, sampled, reported;
 extern "C" {
+unsigned rattle_sample_token(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_constrained_token() { return 5; }
+unsigned rattle_maximum() { return 3; }
+void rattle_rank_candidates(unsigned count) { assert(count == 4); }
+unsigned rattle_below_min(unsigned index) { return index >= 3; }
+void rattle_begin_cutoff(unsigned count) { assert(count == 3); }
+unsigned rattle_subtract_mass(unsigned index) { return index == 0; }
+unsigned rattle_draw(unsigned count) { return count + 10; }
+unsigned rattle_report_token(unsigned token) { reported = token; return token; }
+
+unsigned rattle_confirm_token(unsigned, unsigned, unsigned);
+void rattle_clear_budget() { budget = -1; }
+void rattle_consume_budget() { --budget; }
+void rattle_count_token(unsigned id) { assert(id == tokens[counted]); ++counted; }
+unsigned rattle_generation_window(unsigned, unsigned);
+unsigned rattle_exhausted() { return budget == 0; }
+void rattle_sample_row(unsigned row) { tokens[row] = 5 + row; ++sampled; }
+void rattle_replace_token(unsigned row, unsigned id) { tokens[row] = id; }
+unsigned rattle_confirm_row(unsigned row) { return rattle_confirm_token(tokens[row], budget > 0, 1); }
+unsigned rattle_matches_draft(unsigned consumed, unsigned drawn) { return consumed == 1 && drawn == 5; }
+
+unsigned rattle_graph_slot(unsigned, unsigned);
+unsigned rattle_last_use(unsigned slot) {
+    constexpr unsigned last[] = {2, 4, 0, 0};
+    return last[slot];
+}
+static constexpr unsigned sizes[] = {8, 6, 2, 16};
+unsigned rattle_fits(unsigned slot) { return sizes[slot] >= 5; }
+unsigned rattle_smaller(unsigned slot, unsigned best) { return sizes[slot] < sizes[best]; }
+
 unsigned rattle_partitions(unsigned);
 unsigned rattle_verification_depth(unsigned, unsigned);
 unsigned rattle_graph_action(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
@@ -176,6 +208,16 @@ void rattle_finish() { ++finished; }
 }
 
 int main() {
+    assert(rattle_sample_token(8, 4, 1, 1, 1, 0) == 248069 && reported == 248069);
+    assert(rattle_sample_token(8, 4, 0, 1, 1, 0) == 5 && reported == 5);
+    assert(rattle_sample_token(8, 4, 0, 0, 1, 0) == 3 && reported == 3);
+    assert(rattle_sample_token(8, 4, 0, 0, 0, 1) == 12 && reported == 12);
+    assert(rattle_generation_window(4, 1) == 2);
+    assert(counted == 2 && sampled == 2 && tokens[1] == 248069 && budget == -1);
+    assert(rattle_graph_slot(4, 0) == 4 && rattle_graph_slot(4, 2) == 3);
+    assert(rattle_graph_slot(4, 3) == 0 && rattle_graph_slot(4, 5) == 1);
+    puts("PASS ARM64 sampling, generation window and graph slot lifetimes");
+
     assert(rattle_draft(4, 12, 16, 0, 0, 0) == 23);
     assert(rattle_draft(1, 16, 16, 0, 0, 0) == 22);
     assert(rattle_draft(1, 16, 16, 0, 0, 1) == 32);

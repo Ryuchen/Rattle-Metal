@@ -64,7 +64,22 @@ extern uint32_t rattle_read_borrowed(const Mixed*);
 extern uint32_t rattle_local_col(uint32_t, uint32_t);
 extern uint32_t rattle_borrowed_tuple(const BorrowedPair*);
 
+extern int64_t rattle_signed_product(int64_t, int64_t);
+extern int16_t rattle_delta(int16_t, int16_t);
+extern uint8_t rattle_increase(uint8_t, uint8_t);
+extern uint64_t rattle_wide(uint64_t, uint64_t);
+extern bool rattle_below(int8_t, int8_t);
+extern uint8_t rattle_invert(uint8_t);
+extern bool rattle_allowed(bool, bool);
+
 int main(void) {
+    assert(rattle_signed_product(-2, INT64_C(1) << 62) == INT64_MIN);
+    assert(rattle_delta(-32000, 768) == INT16_MIN);
+    assert(rattle_increase(254, 1) == 255);
+    assert(rattle_wide(UINT64_C(1) << 40, 3) == (UINT64_C(1) << 40));
+    assert(rattle_below(-128, 1) && !rattle_below(1, -128));
+    assert(rattle_invert(0x71) == 0x8e);
+    assert(rattle_allowed(true, false) && !rattle_allowed(true, true));
     Span borrowed = {7, {19, 23}, UINTPTR_MAX};
     const uint32_t* col = rattle_borrow_col(&borrowed);
     assert(col == &borrowed.point.col);

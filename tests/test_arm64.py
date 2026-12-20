@@ -96,13 +96,65 @@ class Native(unittest.TestCase):
             self.assertIn(b"checksum mismatch", failed.stderr)
             self.assertEqual(target.read_bytes(), before)
 
+    def test_packed_signed_product(self):
+        i64 = bytes.fromhex("0608")
+        body = sequence(
+            bytes.fromhex("0002020200060800000001"), bytes.fromhex("0d0002")
+        )
+        function = bytes(2) + sequence(i64, i64) + i64 + sequence(i64) + b"\0" + body
+        unit = b"\1" + item(1, b"product", function) + bytes(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "product.mir")
+            source.write_bytes(HEADER + unit + checksum(unit))
+            obj = Path(tmp, "product.o")
+            subprocess.run([*DRIVER, "-c", source, "-o", obj], check=True)
+            main = Path(tmp, "main.c")
+            main.write_text(
+                "#include <stdint.h>\n"
+                "extern int64_t rattle_product(int64_t, int64_t);\n"
+                "int main(int argc, char **argv) {\n"
+                "    return rattle_product(INT64_MIN, argc == 1 ? 1 : -1) != INT64_MIN;\n"
+                "}\n"
+            )
+            exe = Path(tmp, "check")
+            subprocess.run(["xcrun", "clang", main, obj, "-o", exe], check=True)
+            subprocess.run([exe], check=True)
+            self.assertEqual(
+                subprocess.run([exe, "overflow"], check=False).returncode,
+                -signal.SIGTRAP,
+            )
+
     def test_packed_pointer(self):
         # Copy a raw pointer through a non-null local before returning it.
         body = sequence(bytes.fromhex("0001000000"), bytes.fromhex("0d0001"))
         function = (
             bytes(2) + sequence(b"\x04") + b"\x05" + sequence(b"\x05") + b"\0" + body
         )
-        unit = b"\1" + item(1, b"nonnull", function) + bytes(2)
+
+        # Recover the byte displacement through an exposed address.
+        def intrinsic(dst, op, *args):
+            return bytes([0, dst, 27, op]) + sequence(*(bytes([0, x]) for x in args))
+
+        body = sequence(
+            intrinsic(2, 9, 0, 1),
+            intrinsic(3, 13, 2),
+            intrinsic(4, 14, 3),
+            intrinsic(5, 11, 4),
+            intrinsic(6, 12, 0, 5),
+            intrinsic(7, 10, 6, 0),
+            bytes.fromhex("0d0007"),
+        )
+        delta = (
+            bytes(2)
+            + sequence(b"\x04", b"\x03")
+            + b"\x03"
+            + sequence(b"\x04", b"\x02", b"\x04", b"\x02", b"\x04", b"\x03")
+            + b"\0"
+            + body
+        )
+        unit = (
+            b"\2" + item(1, b"nonnull", function) + item(2, b"delta", delta) + bytes(2)
+        )
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp, "pointer.mir")
             source.write_bytes(HEADER + unit + checksum(unit))
@@ -111,7 +163,10 @@ class Native(unittest.TestCase):
             main = Path(tmp, "main.c")
             main.write_text(
                 "extern void *rattle_nonnull(void *);\n"
+                "extern long rattle_delta(void *, long);\n"
                 "int main(int argc, char **argv) {\n"
+                "    char data[8];\n"
+                "    if (rattle_delta(data + 5, -3) != -3) return 2;\n"
                 "    return rattle_nonnull(argc == 1 ? argv : 0) != argv;\n"
                 "}\n"
             )

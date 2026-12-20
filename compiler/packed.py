@@ -167,6 +167,28 @@ class Reader:
         tag = self.number()
         if tag == 0:
             return ("set", dst, self.operand())
+        if tag == 1:
+            if self.number() != 1:
+                raise ValueError("unsupported unary operator")
+            kind = self.ty()
+            return ("not", dst, self.operand(), kind)
+        if tag == 27:
+            intrinsic = self.number()
+            signatures = {
+                9: ("ptr_offset", 2),
+                10: ("distance", 2),
+                11: ("addr", 1),
+                12: ("with_addr", 2),
+                13: ("addr", 1),
+                14: ("from_addr", 1),
+            }
+            if intrinsic not in signatures:
+                raise ValueError(f"unsupported intrinsic {intrinsic}")
+            name, arity = signatures[intrinsic]
+            args = self.sequence(Reader.operand)
+            if len(args) != arity:
+                raise ValueError(f"invalid arity for {name}")
+            return (name, dst, *args)
         if tag == 10:
             kind = self.ty()
             return (
@@ -245,9 +267,15 @@ class Reader:
                     raise ValueError(f"unsupported f32 operation {op}, mode {mode}")
             elif mode != 0:
                 raise ValueError("expected strict integer arithmetic")
-            elif ty == "usize" and op < 5:
-                names[op] = ("advance", "sub", "mul", "div", "rem")[op]
-            elif ty not in ("u32", "usize"):
+            elif (
+                op < 3
+                and ty != "u32"
+                and (ty in INTEGERS.values() or ty in ("usize", "isize"))
+            ):
+                names[op] = ("advance", "sub", "mul")[op]
+            elif ty in ("usize", "u64") and op in (3, 4):
+                names[op] = "div" if op == 3 else "rem"
+            elif ty not in ("u32", "usize", "u64") and op in (0, 1, 2, 3, 4, 14, 15):
                 raise ValueError(f"unsupported {ty} binary operation")
             return (names[op], dst, self.operand(), self.operand(), ty)
         raise ValueError(f"unsupported MIR rvalue {tag}")

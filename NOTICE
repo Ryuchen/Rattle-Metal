@@ -21,6 +21,10 @@ layers/verification_depth.rt adapt model.h and metal_attention.h from
 Gabbro (Apache-2.0).
 Source: https://github.com/Ryuchen/Gabbro/tree/b7ccdb4d1afc3bf945f2ccce6359b867e07b674d/src/gabbro/cpp
 
+layers/sample_token.rt, layers/confirm_token.rt, layers/generation_window.rt
+and layers/graph_slot.rt adapt decode.h and graph.h from Gabbro (Apache-2.0).
+Source: https://github.com/Ryuchen/Gabbro/tree/cae91787c7b21913c4a219319a651b905dc3289e/src/gabbro/cpp
+
 kernels/tiles/*.rt and compiler/tiles.py adapt prompt_gemm.h, gdn_prompt.h
 and indexed_attention.h from Gabbro (Apache-2.0). The GDN update follows
 the eight-row solve and FP32 reduction order in MLX gated_delta_update.h.

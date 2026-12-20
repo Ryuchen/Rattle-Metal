@@ -1,6 +1,8 @@
 #include "darwin.h"
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -31,4 +33,35 @@ u32 rattle_release_scratch(uintptr_t address) {
     scratch = NULL;
     length = 0;
     return 1;
+}
+
+_Static_assert(sizeof(RattleAllocation) == 16, "Result<*mut u8, AllocError> ABI");
+
+RattleAllocation rattle_global_allocate(uintptr_t size, uintptr_t align) {
+    if (!align || (align & (align - 1)) || size > PTRDIFF_MAX || align > PTRDIFF_MAX)
+        return (RattleAllocation){1, NULL};
+    if (!size) return (RattleAllocation){0, (void *)align};
+    void *block;
+    if (posix_memalign(&block, align < sizeof(void *) ? sizeof(void *) : align, size))
+        return (RattleAllocation){1, NULL};
+    return (RattleAllocation){0, block};
+}
+
+RattleAllocation rattle_global_allocate_zeroed(uintptr_t size, uintptr_t align) {
+    RattleAllocation result = rattle_global_allocate(size, align);
+    if (size && !result.error) memset(result.data, 0, size);
+    return result;
+}
+
+void rattle_global_deallocate(void *block, uintptr_t size, uintptr_t align) {
+    (void)align;
+    if (size) free(block);
+}
+
+RattleAllocation rattle_global_reallocate(void *block, uintptr_t size, uintptr_t new_size, uintptr_t align) {
+    RattleAllocation result = rattle_global_allocate(new_size, align);
+    if (result.error) return result;
+    if (size && new_size) memcpy(result.data, block, size < new_size ? size : new_size);
+    rattle_global_deallocate(block, size, align);
+    return result;
 }

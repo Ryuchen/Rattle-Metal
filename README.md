@@ -153,10 +153,11 @@ The command-line entry point takes `u32` arguments and returns one `u32`. Object
 
 - **Inputs.** The reference frontend handles `.rt`. The [binary decoder](compiler/packed.py) checks the header, section checksums, and type depth of `.mir` files from the pinned compiler. Both paths share the [specializer](compiler/specialize.py).
 - **Layout.** Empty marker structs consume no argument registers. The backend can take the address of a nested field, read and write borrowed fields and whole aggregates, and materialize addressable local storage. It uses the field order in MIR, including for tuple projections. Callers must supply valid, aligned storage for the referenced type. Nested integer aggregates up to 16 bytes use one or two registers. Larger aggregates pass by address, with caller-provided return storage in `x8`. Supported enum layouts include sparse tags, overlapping payloads, explicit alignment, and field order. For automatic enums the backend compares a leading tag with unused bit patterns in the largest variant. It considers field offsets, Boolean values, non-null pointers, nested tags, and space for the other payloads. Raw pointers allow zero, so an enum with a raw pointer payload needs a separate tag when no other field offers a niche. Custom validity ranges and hidden niches remain unsupported.
+- **Integer and pointer operations.** The backend checks integer addition, subtraction, and multiplication for overflow. It supports signed comparisons, bitwise operations, and unsigned 32-bit and 64-bit division, remainder, and shifts. Pointer offsets and differences use bytes. Address conversions preserve the machine address. They do not track pointer provenance.
 - **Calls.** The backend specializes concrete types and trait implementations. It supports associated return types, indirect calls, and method tables. Dynamic generic calls require a single table constructed in the caller and a finite set of implementations that can be specialized in advance.
 - **Limits.** Calls use up to eight argument registers. Stack frames have 16-byte alignment and up to 4,080 bytes of local slots. Stack arguments, floating-point aggregates, associated constants, and arbitrary external type tables remain unsupported.
 
-The [Darwin target](compiler/Darwin.antt) uses little-endian 64-bit pointers, up to 16-byte integer alignment, and 16 KiB pages. The [runtime](runtime/darwin.c) provides page-size queries, standard output, and anonymous mappings. Each thread can hold one scratch mapping and must release it before exiting.
+The [Darwin target](compiler/Darwin.antt) uses little-endian 64-bit pointers, up to 16-byte integer alignment, and 16 KiB pages. The [runtime](runtime/darwin.c) provides page-size queries, standard output, anonymous mappings, and the four global allocation functions. Link it with the library objects. The backend checks the two-word allocation result layout before calling the runtime. Each thread can hold one scratch mapping and must release it before exiting.
 
 ## Bootstrap results
 
@@ -169,7 +170,7 @@ The [upstream bootstrap](https://github.com/anthropics/rattle/blob/3237c1496bb75
 | Matching MIR definitions | 27,488 |
 | Matching skipped items and reasons | 146 |
 
-Of the 17,455 function definitions, the Darwin backend emitted **1,757 ARM64 entry points**, deferred 7,179 generic templates for specialization, and could not compile 8,519 functions. Common obstacles include opaque types, unsupported MIR expressions, and unresolved library calls. The object test checks the exported symbols and calls [nine core functions](tests/library.c). Most emitted functions have yet to be exercised individually.
+Of the 17,455 function definitions, the Darwin backend emitted **2,474 ARM64 entry points**, deferred 7,179 generic templates for specialization, and could not compile 7,802 functions. Common obstacles include opaque types, unsupported MIR expressions, and unresolved library calls. The [object test](tests/library.c) calls nine core functions and four allocation functions. It checks alignment, zeroing, empty allocations, and prefix preservation across resizing and allocation failure. Most emitted functions have yet to be exercised individually.
 
 ### Reproduce the standard library checks
 
@@ -210,7 +211,7 @@ make compare-compiler LINUX_STAGE1=/path/to/bootstrap.work
 make compiler-objects
 ```
 
-The frontend translated `std_lemmas`, `goal_lemmas`, `limits`, `base`, `encoding`, `stack`, `mir`, `memo`, `walk`, `pool`, and `parallel` in 24 batches. All 2,455 items matched Linux across 2,852 MIR definitions with no skips. Of the 1,562 function definitions, the Darwin backend emitted 453 ARM64 entry points, deferred 323 generic templates, and could not compile 786 functions. The [native test](tests/compiler.c) links the Mach-O object and calls thirteen functions covering configuration, item IDs, decoding error construction and borrowed field access, a MIR reader, a list of byte constants, a borrowed list element, and both bounds of a parallel work range (`Cut`).
+The frontend translated `std_lemmas`, `goal_lemmas`, `limits`, `base`, `encoding`, `stack`, `mir`, `memo`, `walk`, `pool`, and `parallel` in 24 batches. All 2,455 items matched Linux across 2,852 MIR definitions with no skips. Of the 1,562 function definitions, the Darwin backend emitted 506 ARM64 entry points, deferred 323 generic templates, and could not compile 733 functions. The [native test](tests/compiler.c) links the Mach-O object and calls thirteen functions covering configuration, item IDs, decoding error construction and borrowed field access, a MIR reader, a list of byte constants, a borrowed list element, and both bounds of a parallel work range (`Cut`).
 
 Use `COMPILER_BODIES=.build/compiler-bodies/<digest>` to select a specific translation for comparison or compilation. The object and JSON report are in `.build/compiler/`. The source and skip lists include the seven standard library packages used to resolve dependencies. Function counts cover only the eleven compiler packages. Building a self-hosted Darwin compiler still requires the remaining packages and broader MIR support.
 
@@ -271,9 +272,13 @@ make model MODEL=/path/to/qwen4
 
 ### Generate the Qwen4 layer plans
 
-The sixteen [layer programs](layers) describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. [The stack](layers/stack.rt) runs all 40 Qwen4 layers, including five DFlash taps. [The restore plan](layers/restore.rt) rolls the PLE window and 30 GDN states back to the accepted prefix.
+The twenty [layer programs](layers) describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. [The stack](layers/stack.rt) runs all 40 Qwen4 layers, including five DFlash taps. [The restore plan](layers/restore.rt) rolls the PLE window and 30 GDN states back to the accepted prefix.
 
 The [draft plan](layers/draft.rt) schedules MTP input projection, attention, expert routing, and residuals. It selects the short-window path only for text without adapters, with at most four rows reaching or crossing the end of the prompt. The [graph plan](layers/graph_action.rt) chooses eager execution, capture, or replay for a given window. Replay requires matching KV capacity, attention partition count, and sparse mode. [Partition selection](layers/partitions.rt) also limits the [verification depth](layers/verification_depth.rt) so a window never changes the reduction order of an earlier row.
+
+The [sampling plan](layers/sample_token.rt) selects forced, constrained, greedy, or stochastic draws and applies top-k, min-p, and top-p in order. Gabbro owns the probability calculations and random stream. The [generation window](layers/generation_window.rt) stops at the first mismatch. Only tokens through that row update [the thinking budget and penalty counts](layers/confirm_token.rt).
+
+During graph capture, Gabbro records the final read of each temporary. The [slot selector](layers/graph_slot.rt) chooses the smallest suitable block whose last read precedes a retained Metal barrier. Inputs, constants, scratch space, and returned tensors stay separate.
 
 The [GEMM plan](layers/gemm_layout.rt) selects tile dimensions, grid size, and thread count for quantized prefill, FP16, and grouped experts. The [HC plan](layers/mix_layout.rt) schedules two down-projection rows per SIMD group for single-token decoding and four for verification. Each up-projection group shares activations across 128 outputs.
 

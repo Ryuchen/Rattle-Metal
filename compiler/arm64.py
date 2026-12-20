@@ -386,6 +386,24 @@ def assembly(fn: Function, signatures: dict) -> str:
             dst, size = args
             buffer_address(0, max(1, int(size)), pc)
             put(dst, "ptr", 0)
+        elif op in ("addr", "from_addr", "with_addr", "ptr_offset", "distance"):
+            dst, *values = args
+            if op != "from_addr" and get(values[0], 9) not in POINTERS:
+                raise ValueError("expected pointer operand")
+            if op == "addr":
+                put(dst, "usize")
+            elif op == "distance":
+                if get(values[1], 10) not in POINTERS:
+                    raise ValueError("expected pointer difference")
+                emit("sub x9, x9, x10")
+                put(dst, "isize")
+            else:
+                if op == "ptr_offset":
+                    get(values[1], 10, "isize")
+                    emit("add x9, x9, x10")
+                else:
+                    get(values[-1], 9, "usize")
+                put_pointer(dst, "raw", 9)
         elif op == "address":
             dst, base, *offset = args
             put_pointer(dst, load_address(base, offset), 0)
@@ -430,6 +448,16 @@ def assembly(fn: Function, signatures: dict) -> str:
                 if kind != "unit":
                     emit(f"ldr {register(kind, 9)}, {address}")
                 put(dst, kind)
+        elif op == "not":
+            dst, value, kind = args
+            if kind not in SCALARS - POINTERS:
+                raise ValueError("expected integer or bool")
+            get(value, 9, kind)
+            reg = register(kind, 9)
+            emit(f"mvn {reg}, {reg}")
+            if WIDTH[kind] < 32:
+                emit(f"ubfx w9, w9, #0, #{WIDTH[kind]}")
+            put(dst, kind)
         elif op == "set":
             dst, operand = args
             source = get(operand, 9)
@@ -582,29 +610,58 @@ def assembly(fn: Function, signatures: dict) -> str:
                     raise ValueError("expected integer shift amount")
             else:
                 get(y, 10, kind)
+            signed = kind.startswith("i")
+            arithmetic = op in ("advance", "sub", "mul")
+            if signed and WIDTH[kind] < 64 and (arithmetic or op in COMPARE):
+                for reg in (9, 10):
+                    emit(f"sbfx x{reg}, x{reg}, #0, #{WIDTH[kind]}")
+            if op in COMPARE:
+                if kind not in SCALARS:
+                    raise ValueError("expected scalar comparison")
+                emit("cmp x9, x10")
+                emit("cset w9, " + (op if signed else COMPARE[op]))
+                put(dst, "bool")
+                continue
+            if arithmetic and (signed or kind in ("u8", "u16")):
+                instruction = "add" if op == "advance" else op
+                if WIDTH[kind] < 64:
+                    emit(f"{instruction} x9, x9, x10")
+                    extract = "sbfx" if signed else "ubfx"
+                    emit(f"{extract} x11, x9, #0, #{WIDTH[kind]}")
+                    emit("cmp x9, x11")
+                    emit("b.ne " + trap)
+                elif op == "mul":
+                    emit("smulh x11, x9, x10")
+                    emit("mul x9, x9, x10")
+                    emit("cmp x11, x9, asr #63")
+                    emit("b.ne " + trap)
+                else:
+                    emit(f"{instruction}s x9, x9, x10")
+                    emit("b.vs " + trap)
+                put(dst, kind)
+                continue
+            if op in LOGIC and kind in SCALARS - POINTERS:
+                emit(f"{LOGIC[op]} x9, x9, x10")
+                put(dst, kind)
+                continue
             if op in ("advance", "sub"):
-                if kind != "usize":
-                    raise ValueError("expected usize operands")
+                if kind not in ("usize", "u64"):
+                    raise ValueError("expected unsigned 64-bit operands")
                 emit(("adds" if op == "advance" else "subs") + " x9, x9, x10")
                 emit(("b.hs " if op == "advance" else "b.lo ") + trap)
                 put(dst, kind)
                 continue
-            if kind not in ("u32", "usize"):
+            if kind not in ("u32", "usize", "u64"):
                 raise ValueError(f"unsupported {kind} operands for {op}")
             xreg, yreg, tmp = (register(kind, i) for i in (9, 10, 11))
-            if op in COMPARE:
-                emit(f"cmp {xreg}, {yreg}")
-                emit("cset w9, " + COMPARE[op])
-            elif op in LOGIC:
-                emit(f"{LOGIC[op]} {xreg}, {xreg}, {yreg}")
-            elif op in ("add32", "sub32") and kind == "u32":
+            if op in ("add32", "sub32") and kind == "u32":
                 emit(op[:3] + "s w9, w9, w10")
                 emit(("b.hs " if op == "add32" else "b.lo ") + trap)
             elif op == "mul32" and kind == "u32":
                 emit("umull x9, w9, w10")
                 emit("lsr x11, x9, #32")
                 emit("cbnz x11, " + trap)
-            elif op == "mul" and kind == "usize":
+            elif op == "mul" and kind in ("usize", "u64"):
                 emit("umulh x11, x9, x10")
                 emit("cbnz x11, " + trap)
                 emit("mul x9, x9, x10")
@@ -623,7 +680,7 @@ def assembly(fn: Function, signatures: dict) -> str:
                 emit(("lsl" if op == "shl" else "lsr") + f" {xreg}, {xreg}, {yreg}")
             else:
                 raise ValueError(f"unsupported ARM64 instruction {op}")
-            put(dst, "bool" if op in COMPARE else kind)
+            put(dst, kind)
     if (
         initialized is not None
         or blocks

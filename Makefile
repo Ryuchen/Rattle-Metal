@@ -185,7 +185,7 @@ compare-compiler:
 
 compiler-objects:
 	python3 -B compiler/library.py "$(BODIES)" --compiler "$(COMPILER_BODIES)"
-	xcrun clang -arch arm64 -Wall -Wextra -Werror tests/compiler.c .build/compiler/library.o -o .build/test-compiler
+	xcrun clang -arch arm64 -Wall -Wextra -Werror -Iruntime tests/compiler.c runtime/darwin.c .build/compiler/library.o -o .build/test-compiler
 	.build/test-compiler
 
 .PHONY: std-objects compare-std
@@ -194,7 +194,7 @@ compare-std:
 
 std-objects:
 	python3 -B compiler/library.py "$(BODIES)"
-	xcrun clang -arch arm64 -Wall -Wextra -Werror tests/library.c .build/library.o -o .build/test-library
+	xcrun clang -arch arm64 -Wall -Wextra -Werror -Iruntime tests/library.c runtime/darwin.c .build/library.o -o .build/test-library
 	.build/test-library
 
 .PHONY: setup-bootstrap bootstrap-inputs bootstrap-core bootstrap-std bootstrap-bodies

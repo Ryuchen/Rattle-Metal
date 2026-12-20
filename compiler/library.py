@@ -10,6 +10,14 @@ from arm64 import assembly, declarations
 from specialize import specialize
 from stage0 import ROOT, evaluate_module, prepare
 
+# Global allocator declarations in the pinned bootstrap's global crate.
+ALLOCATOR = {
+    "18155": ("global_allocate", ("usize", "usize")),
+    "18156": ("global_deallocate", ("raw", "usize", "usize")),
+    "18157": ("global_allocate_zeroed", ("usize", "usize")),
+    "18158": ("global_reallocate", ("raw", "usize", "usize", "usize")),
+}
+
 
 def export(work, source, cache):
     content = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -83,11 +91,17 @@ def compile_items(sources, work, output, compiler=None):
     functions, structs, impls = declarations("".join(sections))
     if len(functions) != sum(section.startswith("|fn ") for section in sections):
         raise ValueError("duplicate library function IDs")
+    imports = dict(ALLOCATOR.values())
     for fn in functions.values():
         for i, step in enumerate(fn.steps):
-            if step[0] == "invoke":
-                _, dst, target, *args = step
-                fn.steps[i] = ("apply", dst, target.removeprefix("item_"), *args)
+            if step[0] not in ("invoke", "apply"):
+                continue
+            _, dst, target, *args = step
+            ident = target.removeprefix("item_")
+            if ident in ALLOCATOR:
+                fn.steps[i] = ("invoke", dst, ALLOCATOR[ident][0], *args)
+            else:
+                fn.steps[i] = ("apply", dst, ident, *args)
     units = {}
     type_ids = {}
     for ident, fn in functions.items():
@@ -101,6 +115,23 @@ def compile_items(sources, work, output, compiler=None):
                 functions, structs, impls, roots=(ident,), type_ids=type_ids
             )
             signatures = {f.name: (f.params, f.result) for f in group}
+            for f in group:
+                for step in f.steps:
+                    if step[0] != "invoke" or step[2] not in imports:
+                        continue
+                    dst, name = step[1:3]
+                    result = "unit"
+                    if name != "global_deallocate":
+                        shape, _ = f.aggregates.get(int(dst), (None, None))
+                        if (
+                            shape is None
+                            or shape.size != 16
+                            or shape.tags != (0, 1)
+                            or shape.leaves != [(0, "u64"), (8, "raw")]
+                        ):
+                            raise ValueError("unexpected allocator result layout")
+                        result = f.locals[int(dst)]
+                    signatures[name] = imports[name], result
             code = {f.name: assembly(f, signatures) for f in group}
         except ValueError as error:
             report["unsupported"][ident] = str(error)
