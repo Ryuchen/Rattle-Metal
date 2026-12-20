@@ -149,7 +149,7 @@ build/stage1/bootstrap mir --library-crates core,os,access,heap,global,alloc,std
     --output /tmp/probe/qsa.mir /tmp/probe/lib.rt
 ```
 
-把生成文件传回 Mac，在项目根目录运行 `make formal-arm64 MIR=/path/to/qsa.mir`。该目标直接编译二进制 MIR 并核对列索引。它不执行上游证明检查。用同样的步骤将 `tests/frontend/pair.rt` 导出为 `pair.mir`，在 Mac 上执行 `python3 -B compiler/arm64.py --entry pair_sum pair.mir -o .build/formal-pair`。输入 `31 11` 应返回 42，输入 `11 31` 应返回 11。
+把生成文件传回 Mac，在项目根目录运行 `make formal-arm64 MIR=/path/to/qsa.mir`。该目标直接编译二进制 MIR 并核对列索引。它不执行上游证明检查。用同样的步骤将 `tests/frontend/pair.rt` 导出为 `pair.mir`，在 Mac 上执行 `make formal-pair MIR=/path/to/pair.mir`。输入 `31 11` 应返回 42，输入 `11 31` 应返回 11。
 
 ### 在 Gabbro 中回放
 

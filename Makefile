@@ -102,7 +102,7 @@ antt-host: .build/antt-qsa.o
 .build/antt-qsa.o: tests/frontend/qsa.rt $(ARM64)
 	python3 -B compiler/arm64.py -c $< -o $@
 
-.PHONY: arm64 formal-arm64 state-check
+.PHONY: arm64 formal-arm64 formal-pair state-check
 arm64: .build/darwin .build/aggregates
 	.build/darwin
 	.build/aggregates
@@ -117,6 +117,12 @@ arm64: .build/darwin .build/aggregates
 .build/darwin: tests/darwin.c runtime/darwin.c runtime/darwin.h
 	@mkdir -p .build
 	xcrun clang -std=c11 -arch arm64 -Wall -Wextra -Werror -O2 -Iruntime tests/darwin.c runtime/darwin.c -o $@
+
+formal-pair:
+	@test -n "$(filter %.mir,$(MIR))" && test -f "$(MIR)" || { echo "Set MIR to the pair.mir from rattle mir"; exit 1; }
+	python3 -B compiler/arm64.py --entry pair_sum "$(MIR)" -o .build/formal-pair
+	test "$$(.build/formal-pair 31 11)" = 42
+	test "$$(.build/formal-pair 11 31)" = 11
 
 formal-arm64:
 	@test -n "$(filter %.mir,$(MIR))" && test -f "$(MIR)" || { echo "Set MIR to the qsa.mir from rattle mir"; exit 1; }
