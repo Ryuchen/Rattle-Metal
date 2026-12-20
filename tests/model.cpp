@@ -1,14 +1,31 @@
 #include "base.h"
+#include "mask.metal"
 #include <numeric>
 
-static MTL::ComputePipelineState* original_mask;
-static MTL::ComputePipelineState* replacement;
+static MTL::ComputePipelineState* expected_mask;
+static NS::SharedPtr<MTL::ComputePipelineState> replacement;
 static unsigned mask_calls;
 
-static auto select_pipeline(MTL::ComputePipelineState* pipeline) {
-    if (pipeline != original_mask) return pipeline;
-    ++mask_calls;
-    return replacement ? replacement : pipeline;
+static void record_pipeline(MTL::ComputePipelineState* pipeline) {
+    if (pipeline == expected_mask) ++mask_calls;
+}
+
+#include "metal_plan.h"
+
+static native::Dispatch mask_dispatch(native::Dispatch original, const A& top, int start) {
+    if (!replacement) {
+        expected_mask = original.kernel.get();
+        return original;
+    }
+    if (top.ndim() != 2 || top.shape(1) != MaskLayout::width || top.dtype() != gbr::uint32 || start < 0)
+        throw invalid_argument("unexpected QSA input");
+    size_t n = top.shape(0), stride = size_t(start) + n;
+    if (stride > 262144 || MaskLayout::rows(top.size(), start, stride, n * stride) != n)
+        throw invalid_argument("unexpected QSA dimensions");
+    if (replacement->maxTotalThreadsPerThreadgroup() < MaskLayout::threads)
+        throw runtime_error("QSA threadgroup exceeds the pipeline limit");
+    return {replacement, MaskLayout::grid<MTL::Size>(n), {MaskLayout::threads, 1, 1},
+            MaskLayout::bind(native::in(0), native::in(1), native::in(2), native::out(0))};
 }
 
 #include "decode.h"
@@ -42,11 +59,12 @@ int main(int argc, char** argv) {
     };
     auto baseline = run();
     unsigned calls = mask_calls;
-    replacement = candidate.get();
+    replacement = candidate;
+    expected_mask = candidate.get();
     auto generated = run();
     if (mask_calls != calls) throw runtime_error("QSA dispatch count changed");
     if (baseline.first != generated.first) throw runtime_error("QSA hidden states differ");
     if (baseline.second != generated.second) throw runtime_error("Next token logits differ");
-    printf("PASS QSA model: %u dispatches per kernel, %zu hidden bytes and %zu logits bytes identical\n",
-           calls, baseline.first.size(), baseline.second.size());
+    printf("PASS QSA model: %u generated threads, %u dispatches per kernel, %zu hidden bytes and %zu logits bytes identical\n",
+           MaskLayout::threads, calls, baseline.first.size(), baseline.second.size());
 }

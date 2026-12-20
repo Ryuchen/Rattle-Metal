@@ -21,3 +21,11 @@ pub fn any_block(limit: u32, col: u32, blocks: &[u32; 512]) -> u32 {
     }
     0
 }
+
+pub fn causal_mask(start: u32, blocks: &[u32; 512], stride: u32, mask: &mut [u8], row: u32, lane: u32) {
+    let mut col = lane;
+    while col < stride {
+        mask[(row * stride + col) as usize] = any_block(start + row + 1, col, blocks) as u8;
+        col += 256;
+    }
+}

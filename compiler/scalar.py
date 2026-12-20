@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "compiler/antt-project.json"
+QSA_WIDTH = 512
 
 
 def lower(source: bytes) -> str:
@@ -92,8 +93,9 @@ def paths(steps: list[str]):
         yield path
 
 
-def evaluate(path: list[str], arity: int, checked: bool, callee: str = ""):
-    registers = {f"v{i}": f"x{i}" for i in range(arity)}
+def evaluate(path: list[str], arity: int, checked: bool, callee: str = "", kernel=()):
+    names = kernel or [f"x{i}" for i in range(arity)]
+    registers = {f"v{i}": name for i, name in enumerate(names)}
     storage = {}
     kinds = {}
     pointers = {}
@@ -131,6 +133,9 @@ def evaluate(path: list[str], arity: int, checked: bool, callee: str = ""):
             del storage[slot], kinds[slot]
         elif op == "store":
             slot, kind, value = args
+            if kernel and slot in pointers and kind == "u8":
+                lines.append(f"{pointers[slot]} = {read(value)};")
+                continue
             if kinds.get(slot) != kind:
                 raise ValueError(f"invalid store {step}")
             storage[slot] = read(value)
@@ -142,6 +147,22 @@ def evaluate(path: list[str], arity: int, checked: bool, callee: str = ""):
                 registers["v" + dst] = storage[slot]
             else:
                 raise ValueError(f"invalid load {step}")
+        elif op == "loop" and kernel:
+            if list(storage.values())[:-1] != kernel[::-1]:
+                raise ValueError("expected kernel parameters and one column counter")
+            counter = next(reversed(storage))
+            if storage[counter] != "lane":
+                raise ValueError("each column loop must start at its lane")
+            storage[counter] = "col"
+            loop_state = storage.copy()
+        elif op == "repeat" and kernel:
+            increment = re.fullmatch(r"\(col \+ ([0-9]+)\)", storage[counter])
+            if not increment or not 1 <= int(increment[1]) <= 1024:
+                raise ValueError("expected a constant Metal threadgroup width")
+            storage[counter] = "col"
+            if storage != loop_state:
+                raise ValueError("only the column may change between lanes")
+            return conditions, increment[1], lines
         elif op == "loop" and callee:
             counters = [slot for slot in storage if kinds[slot] == "usize"]
             if len(counters) != 1 or storage[counters[0]] != "0" or loop_state:
@@ -152,7 +173,7 @@ def evaluate(path: list[str], arity: int, checked: bool, callee: str = ""):
             loop_state[counter] = "i + 1"
         elif op == "element" and callee:
             dst, base, offset, size = args
-            if read(base) != "x2" or read(offset) != "i" or size != "512":
+            if read(base) != "x2" or read(offset) != "i" or int(size) != QSA_WIDTH:
                 raise ValueError("expected a u32[512] read at the scan index")
             if len(conditions) != 1 or conditions[0][:2] != ("i", "lt"):
                 raise ValueError("array access outside scan guard")
@@ -165,6 +186,41 @@ def evaluate(path: list[str], arity: int, checked: bool, callee: str = ""):
             if pointer[1:] not in pointers:
                 raise ValueError("unknown element address")
             pointers[dst] = pointers[pointer[1:]]
+        elif op == "view" and kernel:
+            dst, base, length = args
+            if read(base) != "blocks" or int(length) != QSA_WIDTH:
+                raise ValueError("expected one QSA block array per row")
+            registers["v" + dst] = f"blocks + row * {length}u"
+        elif op == "call" and kernel:
+            dst, fn, x, y, z = args
+            if (
+                fn != callee
+                or read(x) != "((start + row) + 1)"
+                or read(y) != "col"
+                or read(z) != f"blocks + row * {QSA_WIDTH}u"
+            ):
+                raise ValueError("expected a scan of the current row and column")
+            registers["v" + dst] = f"any_block({read(x)}, {read(y)}, {read(z)})"
+        elif op in ("mul32", "add32", "sub") and kernel:
+            dst, left, right = args
+            symbol = {"mul32": "*", "add32": "+", "sub": "-"}[op]
+            registers["v" + dst] = f"({read(left)} {symbol} {read(right)})"
+        elif op in ("byte", "widen") and kernel:
+            dst, value = args
+            registers["v" + dst] = read(value)
+        elif op == "field" and kernel:
+            dst, slot, field = args
+            if storage.get(slot) != "mask" or field not in ("0", "1"):
+                raise ValueError("unexpected slice projection")
+            registers["v" + dst] = "mask" if field == "0" else "length"
+        elif op == "offset" and kernel:
+            dst, base, offset = args
+            pos = read(offset)
+            if read(base) != "mask" or pos != "((row * stride) + col)":
+                raise ValueError("expected a row-major mask write")
+            if f"((length - {pos}) - 1)" not in registers.values():
+                raise ValueError("missing slice bounds check")
+            pointers[dst] = f"mask[{pos}]"
         elif op == "call" and callee:
             dst, fn, x, y, z = args
             inputs = [read(x), read(y), read(z)]
@@ -356,11 +412,75 @@ def mask_scan(scan: str) -> str:
     return {done[1]};"""
 
 
+def mask_kernel(source: str, ir: str, scan_body: str) -> str:
+    header, *steps = ir.split(";")
+    tag, callee, result, *types = header.split()
+    if tag != "kernel" or result != "unit" or steps.count("loop") != 1:
+        raise ValueError("expected one column loop")
+    (signature,) = re.findall(r"pub\s+fn\s+causal_mask\s*\(([^()]*)\)\s*\{", source)
+    (width,) = {s.split()[-1] for s in steps if s.startswith("view ")}
+    fields = {
+        "blocks": (f"&[u32;{width}]", "ptr", "device const uint*"),
+        "start": ("u32", "u32", "device const uint&"),
+        "stride": ("u32", "u32", "device const uint&"),
+        "mask": ("&mut[u8]", r"g[0-9]+", "device uchar*"),
+        "row": ("u32", "u32", ""),
+        "lane": ("u32", "u32", ""),
+    }
+    params = []
+    bindings = []
+    metal = []
+    arguments = signature.strip().rstrip(",").split(",")
+    if len(arguments) != len(fields) or len(types) != len(fields):
+        raise ValueError("incomplete QSA kernel signature")
+    for arg, ty in zip(arguments, types):
+        name, kind = "".join(arg.split()).split(":")
+        if name not in fields or name in params:
+            raise ValueError(f"unsupported kernel parameter {name}")
+        declared, mir, msl = fields[name]
+        if kind != declared or not re.fullmatch(mir, ty):
+            raise ValueError(f"kernel parameter type mismatch for {name}")
+        params.append(name)
+        if msl:
+            metal.append(f"{msl} {name} [[buffer({len(bindings)})]]")
+            bindings.append(name)
+    active, done = [
+        evaluate(path, len(params), True, callee, params) for path in paths(steps)
+    ]
+    guard, threads, writes = active
+    if guard != [("col", "lt", "stride")] or done != (
+        [("col", "ge", "stride")],
+        "()",
+        [],
+    ):
+        raise ValueError("expected a column loop bounded by stride")
+    (write,) = writes
+    if " = any_block(" not in write:
+        raise ValueError("expected the scan result at each output position")
+    metal += [
+        "uint3 group [[threadgroup_position_in_grid]]",
+        "uint lane [[thread_index_in_threadgroup]]",
+    ]
+    ((column, _, limit),) = guard
+    loop = f"for (unsigned {column} = lane; {column} < {limit}; {column} += {threads}u)"
+    template = PROJECT.with_name("mask.in").read_text()
+    return (
+        template.replace("@SCAN@", scan_body)
+        .replace("@ARGS@", ",\n    ".join(metal))
+        .replace("@BINDINGS@", ", ".join(bindings))
+        .replace("@THREADS@", threads)
+        .replace("@WIDTH@", width)
+        .replace("@LOOP@", loop)
+        .replace("@WRITE@", write)
+    )
+
+
 def compile_source(source: bytes, mode: str) -> str:
     ir = lower(source)
-    if not ir.startswith("scalar-v3 ") or "unsupported" in ir:
+    if not ir.startswith("scalar-v4 ") or "unsupported" in ir:
         raise ValueError(ir)
-    scalar, _, scan = ir.partition("|")
+    scalar, _, extra = ir.partition("|")
+    scan, _, kernel = extra.partition("|")
     header, *steps = scalar.split(";")
     signature = header.split()[1:]
     arity = len(signature) - 1
@@ -371,7 +491,7 @@ def compile_source(source: bytes, mode: str) -> str:
     if scan:
         if mode == "unchecked" or signature != ["u32"] * 4:
             raise ValueError("scan requires a three-argument predicate")
-        body = mask_scan(scan)
+        body = mask_kernel(source.decode(), kernel, mask_scan(scan))
     if mode == "ir":
         return ir
     if mode == "unchecked":
@@ -396,8 +516,7 @@ def compile_source(source: bytes, mode: str) -> str:
             goals.append("result ≤ 1")
     prove(cases, goals, arity)
     if mode == "mask":
-        template = PROJECT.with_name("mask.in").read_text()
-        return mask_predicate(cases) + template.replace("@SCAN@", body)
+        return mask_predicate(cases) + body
     return f"PASS claims={len(goals)} paths={len(cases)}"
 
 

@@ -54,7 +54,7 @@ struct GPU {
         return buf;
     }
 
-    void run(NSString *name, MTLSize groups, unsigned threads, initializer_list<Binding> buffers,
+    void run(NSString *name, MTLSize groups, unsigned threads, const vector<Binding>& buffers,
              initializer_list<unsigned> constants = {}) {
         NSError *error = nil;
         auto fn = [library newFunctionWithName:name];

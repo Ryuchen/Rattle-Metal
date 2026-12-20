@@ -1,6 +1,6 @@
 from Prim.Native.String use ◌++◌
 use RattleLanguage.Syntax as Mir
-from RattleReference.Encoding.BuiltIn use of_code
+from RattleReference.Encoding.BuiltIn use of_code, of_type
 from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
     List, String, Text, [], accepted, digits_of, get_or, refused, text, zero, ℕ, ◌-◌, ◌>>=◌, ◌∷◌
@@ -49,6 +49,17 @@ mod _ (terms : List Mir.Term) where
       ]
 
   abbrev assign : ℕ → Mir.Rvalue → String
+  assign i (Mir.address_of (Mir.deref p (Mir.generic t))) =
+      ";view " ++ num i ++ operand p ++ " " ++ array_length t
+  assign i (Mir.load (Mir.field_of (Mir.deref (Mir.copy p) (Mir.generic _)) zero field)) =
+      ";field " ++ num i ++ " " ++ num p ++ " " ++ num field
+  assign i (Mir.binary (Mir.sub Mir.strict) Mir.usize x y) =
+      ";sub " ++ num i ++ operand x ++ operand y
+  assign i (Mir.address_of (Mir.further (Mir.deref p (Mir.int Mir.u8)) index)) =
+      ";offset " ++ num i ++ operand p ++ operand index
+  assign i (Mir.address_of (Mir.deref p (Mir.int Mir.u8))) = ";address " ++ num i ++ operand p
+  assign i (Mir.cast (Mir.int Mir.u32) (Mir.int Mir.u8) x) = ";byte " ++ num i ++ operand x
+  assign i (Mir.cast (Mir.int Mir.u32) Mir.usize x) = ";widen " ++ num i ++ operand x
   assign i (Mir.address_of (Mir.element_of (Mir.deref p (Mir.generic t)) index)) =
       ";element " ++ num i ++ operand p ++ operand index ++ " " ++ array_length t
   assign i (Mir.address_of (Mir.deref p (Mir.int Mir.u32))) = ";address " ++ num i ++ operand p
@@ -100,15 +111,29 @@ lower source =
     let core : Crate = record {
       name = text "core";
       dependencies = [];
-      files = [ ([], text "#[lang = \"copy\"] pub trait Copy {}") ];
+      files = [
+        ([],
+            text (
+              "#[lang = \"copy\"] pub trait Copy {} "
+              ++ "#[lang = \"mut_slice\"] pub struct MutSlice<'a,T> { start: *mut T, len: usize }")),
+      ];
     } in
     let input : Crate = record { name = text "app"; dependencies = []; files = [ ([], source) ] } in
     elim ((compile_crate start core >>= λ next. compile_crate next input) tt) [
       | accepted (c, _) ↦ elim c.definitions [
-        | [ of_code _ f ] ↦ "scalar-v3 " ++ encode f
-        | [ of_code id f, of_code _ scan ] ↦
-            "scalar-v3 " ++ encode f ++ "|scan " ++ num id ++ " " ++ encode scan
-        | _ ↦ "expected a scalar function with an optional scan"
+        | [ of_code _ f, of_type _ _ ] ↦ "scalar-v4 " ++ encode f
+        | [ of_code id f, of_code callee scan, of_code _ kernel, of_type _ _ ] ↦
+            "scalar-v4 "
+            ++ encode f
+            ++ "|scan "
+            ++ num id
+            ++ " "
+            ++ encode scan
+            ++ "|kernel "
+            ++ num callee
+            ++ " "
+            ++ encode kernel
+        | _ ↦ "expected a scalar function or a predicate, scan and kernel"
       ]
       | refused (Failure.invalid why) ↦ "invalid " ++ why
       | refused _ ↦ "front end refused input"

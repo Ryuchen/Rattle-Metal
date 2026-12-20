@@ -4,43 +4,70 @@
 using namespace metal;
 static inline bool any_block(unsigned x0, unsigned x1, device const unsigned* x2) {
 #else
+#include <bitset>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <vector>
 static inline bool any_block(unsigned x0, unsigned x1, const unsigned* x2) {
 #endif
 @SCAN@
 }
 
 #ifdef __METAL_VERSION__
-kernel void causal_mask(device const uint* blocks, device const int& start,
-                        device const uint& stride, device bool* mask,
-                        uint3 group [[threadgroup_position_in_grid]],
-                        uint lane [[thread_index_in_threadgroup]]) {
-    for (uint col = lane; col < stride; col += 512)
-        mask[group.y * stride + col] = any_block(uint(start) + group.y + 1, col, blocks + group.y * 512);
-}
+kernel void causal_mask(
+    @ARGS@) {
+    const uint row = group.y;
 #else
-#include <bitset>
-#include <span>
-#include <stdexcept>
-#include <cstdint>
+static inline void mask_lane(const unsigned* blocks, unsigned start, unsigned stride,
+                             uint8_t* mask, unsigned row, unsigned lane) {
+#endif
+    @LOOP@
+        @WRITE@
+}
+
+#ifndef __METAL_VERSION__
+struct MaskLayout {
+    static constexpr unsigned threads = @THREADS@;
+    static constexpr unsigned width = @WIDTH@;
+
+    template<class Size>
+    static Size grid(size_t rows) { return {1, rows, 1}; }
+
+    template<class T>
+    static std::vector<T> bind(T blocks, T start, T stride, T mask) {
+        return {@BINDINGS@};
+    }
+
+    static size_t rows(size_t count, unsigned start, unsigned stride, size_t capacity) {
+        size_t n = count / width;
+        if (!n || n > 262144 || count % width || start > 262144 - n ||
+            stride < start + n || stride > UINT32_MAX - (threads - 1) ||
+            stride > UINT32_MAX / n || capacity < n * stride)
+            throw std::invalid_argument("invalid mask dimensions");
+        return n;
+    }
+};
 
 static void causal_mask(std::span<const unsigned> blocks, unsigned start,
                         unsigned stride, std::span<uint8_t> output) {
-    size_t rows = blocks.size() / 512;
-    if (!rows || rows > 262144 || blocks.size() % 512 || start > 262144 - rows ||
-        stride < start + rows || stride > UINT32_MAX - 511 || stride > UINT32_MAX / rows ||
-        output.size() < rows * stride)
-        throw std::invalid_argument("invalid mask dimensions");
+    constexpr unsigned width = MaskLayout::width;
+    size_t rows = MaskLayout::rows(blocks.size(), start, stride, output.size());
+    auto src = reinterpret_cast<uintptr_t>(blocks.data());
+    auto dst = reinterpret_cast<uintptr_t>(output.data());
+    if (dst < src + blocks.size_bytes() && src < dst + rows * stride)
+        throw std::invalid_argument("overlapping mask buffers");
     for (unsigned row = 0; row < rows; ++row) {
         unsigned limit = start + row + 1;
         if (limit < 2048) continue;
         std::bitset<262144 / 4> seen;
-        for (auto block : blocks.subspan(row * 512, 512)) {
+        for (auto block : blocks.subspan(row * width, width)) {
             if (block >= limit / 4 || seen[block]) throw std::invalid_argument("invalid mask block");
             seen.set(block);
         }
     }
     for (unsigned row = 0; row < rows; ++row)
-        for (unsigned col = 0; col < stride; ++col)
-            output[row * stride + col] = any_block(start + row + 1, col, blocks.data() + row * 512);
+        for (unsigned lane = 0; lane < MaskLayout::threads; ++lane)
+            mask_lane(blocks.data(), start, stride, output.data(), row, lane);
 }
 #endif

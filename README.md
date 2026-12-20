@@ -1,6 +1,6 @@
 # Rattle-Metal
 
-在 Apple Silicon 上开发和验证 Metal 算子。用 Rattle 的 [AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt) 检查手写的整数性质和受限的 `.rt` 后置条件。QSA 的可见性判断和候选块扫描从同一份源码生成，在 ARM64 和真实 GPU 上逐元素对照。
+在 Apple Silicon 上开发和验证 Metal 算子。用 Rattle 的 [AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt) 检查手写的整数性质和受限的 `.rt` 后置条件。QSA 的可见性判断、候选块扫描、列循环和缓冲区绑定从同一份源码生成，在 ARM64 和真实 GPU 上逐元素对照。
 
 [实施路线](ROADMAP.md)涵盖原生编译器移植、算子生成、Gabbro 状态与模型迁移，以及各阶段的验收条件。
 
@@ -14,7 +14,7 @@
 | `make negative` | 历史反例实验，独立于默认构建和迁移检查 |
 | `make metal` | 编译 [测试程序](tests/check.mm)，运行时编译 [Metal 内核](metal/operators.metal) 并对照 CPU 结果 |
 | `make examples` | 上游 OmegaExamples 的 63 个声明，独立于默认检查 |
-| `make frontend` | 检查参考前端，编译并执行只扫描前两个候选块的 ARM64 样例 |
+| `make frontend` | 检查参考前端，在 ARM64 上核对扫描上界、线程组宽度和槽位顺序 |
 | `make scalar` | 从 QSA 列索引函数生成 C++ 和 Metal 共用的函数，在 ARM64 和 GPU 上对照 |
 | `make mask` | 生成并检查完整 QSA 掩码，对照手写 CPU、生成 CPU、原版 Metal 和生成 Metal |
 | `make offline` | 使用 Xcode Metal Toolchain 编译并运行列索引和掩码的离线库，独立于 `make check` |
@@ -40,7 +40,7 @@
 
 ## 第二阶段实验
 
-[AnTT 导出器](compiler/src/Lib.antt)直接匹配上游参考前端给出的 MIR 对象，将函数和指令编码为 `scalar-v3`。每段以分号分隔。首段依次给出版本、返回类型、参数类型，其余各段记录操作和操作数。`block` 和 `end` 限定作用域，`unless` 在条件为假时退出当前块，`exit N` 从内向外退出第 N 层块，从零计数。`vN` 表示局部变量，`u32_N` 表示无符号常量。可选的 `|scan` 段携带被调用函数的编号、扫描函数签名和指令。`element` 的长度来自 MIR 类型表，`loop` 和 `repeat` 界定循环体。驱动只读取导出器返回的字符串，不解析 MIR 的调试打印。
+[AnTT 导出器](compiler/src/Lib.antt)直接匹配上游参考前端给出的 MIR 对象，将函数和指令编码为 `scalar-v4`。每段以分号分隔。首段依次给出版本、返回类型、参数类型，其余各段记录操作和操作数。`block` 和 `end` 限定作用域，`unless` 在条件为假时退出当前块，`exit N` 从内向外退出第 N 层块，从零计数。`vN` 表示局部变量，`u32_N` 表示无符号常量。掩码的 `|scan` 和 `|kernel` 段携带被调用函数的编号、函数签名和指令。`element` 的长度来自 MIR 类型表，`loop` 和 `repeat` 界定循环体。驱动只读取导出器返回的字符串，不解析 MIR 的调试打印。
 
 ```sh
 python3 compiler/scalar.py --ir tests/frontend/mask.rt
@@ -51,16 +51,26 @@ make offline
 
 **列索引**　[乘加样例](tests/frontend/qsa.rt)通过 `--emit-unchecked` 生成共享函数。溢出时返回无效状态，测试用独立的 64 位计算核对 65,536 个块的四个位置和四个边界样例。这条路径不检查后置条件。
 
-**掩码**　[mask.rt](tests/frontend/mask.rt) 包含两个函数。
+**掩码**　[mask.rt](tests/frontend/mask.rt) 包含三个函数。
 
 - `visible` 判断单个候选块是否让当前列可见。驱动核对源码和 MIR 的签名，将 6 条后置条件和 5 条执行路径交给 AnTT，共 30 个证明目标。
-- `any_block` 遍历 `&[u32; 512]`，调用 `visible`，命中时提前返回。最小 core 声明了 `Copy`，使前端能按值读取整数元素。驱动从 MIR 还原命中、递增和耗尽三条路径，检查索引从零开始、步长为一、常量上界不超过数组长度，然后生成 CPU 和 Metal 共用的循环。`make frontend` 另用上界 2 编译同一函数，检查第二个候选生效、第三个候选不参与。
+- `any_block` 遍历 `&[u32; 512]`，调用 `visible`，命中时提前返回。最小 core 声明了 `Copy`，使前端能按值读取整数元素。驱动从 MIR 还原命中、递增和耗尽三条路径，检查索引从零开始、步长为一、常量上界不超过数组长度，然后生成 CPU 和 Metal 共用的循环。
+- `causal_mask` 从 `lane` 起步，逐列写入 `mask[row * stride + col]`。编译器从 MIR 提取递增步长作为线程组宽度，根据数组类型计算候选块起点，并用函数参数顺序生成 Metal 的 `[[buffer(n)]]` 和 C++ 的 `MaskLayout::bind`。每行对应一个线程组，`row` 取组坐标的 Y 分量，`lane` 取组内线程编号。
 
-[宿主和线程入口](compiler/mask.in)负责校验 CPU 输入、定位行和分配输出列。每行一个 512 线程的线程组，每列只有一个写入者。CPU 入口先检查行数、跨度、容量和长行块索引的范围与唯一性。GPU 接口沿用 Gabbro 的参数顺序和有效输入假设。[对照测试](tests/mask.mm)覆盖原有 36 组和新增的 16 组多行输入。分别测试紧凑输出和每行多 13 字节的输出，核对前后保护区、非零输出偏移和填充内容。
+**调度和绑定**　生成的 `.build/mask.metal` 同时供 Metal 和 C++ 编译。当前源码用 256 个线程分担一行，原版 Gabbro 为 512 个线程。槽位按下表映射。`make frontend` 另编译一个只读两个候选块的变体，使用 128 个线程并交换输出与跨度的槽位。
 
-**真实模型**　先在同级 Gabbro 运行 `make build`。[测试脚本](tests/model.sh)复制头文件到临时目录，在 `native::Plan` 绑定流水线时识别 `block_mask` 使用的内核。两个独立会话先预填 2048 个 token，再输入 7 个 token 命中稠密掩码路径，最后续算一步。比较原版和生成版的调度次数、7 行隐藏状态和下一步全部 logits。未命中目标内核时测试失败。Gabbro 源码和服务二进制保持不变。
+| Metal 槽位 | 参数 | 每次调度的读写范围 | Gabbro 张量 |
+| --- | --- | --- | --- |
+| 0 | `start` | 读取非负的 32 位起始位置 | 输入 1 |
+| 1 | `blocks` | 每行读取至多 512 个 `u32` | 输入 0 |
+| 2 | `stride` | 读取 32 位行跨度，单位为字节 | 输入 2 |
+| 3 | `mask` | 每行写入 `stride` 个 `u8`，包含填充 | 输出 0 |
 
-**验证边界**　参考前端使用仅含 `Copy` 的 core，仍带有 x86-64 目标假设。契约检查仅支持无符号整数、比较、蕴含和正整数常量除法，最多 64 条路径。需要信任 MIR 导出、契约翻译、AnTT 原生扩展及平台编译器。循环目前只支持上述定长数组查找。`--check` 的证明目标只覆盖 `visible`。扫描、GPU 绑定与整张掩码靠结构检查和执行对照验收。上游正式编译器的借用检查、完整契约检查和 Darwin 自举仍待移植。
+[生成模板](compiler/mask.in)约定按行连续存放候选块，输出切片的长度检查由宿主在调度前完成。CPU 还会检查长行块索引的范围和唯一性，真实模型沿用 Gabbro 的 Top-512 输入约束。[对照测试](tests/mask.mm)对 52 组输入分别使用紧凑布局和额外 13 字节的行跨度，核对输入输出非零偏移、输出保护区和填充内容，并在提交 GPU 命令前检查偏移对齐、容量和重叠。
+
+**真实模型**　先在同级 Gabbro 运行 `make build`。[测试脚本](tests/model.sh)仅修改 Gabbro 头文件的临时副本。[模型测试](tests/model.cpp)在 `block_mask` 创建 `native::Dispatch` 时应用生成的网格、线程数和绑定顺序，在编码时按流水线对象计数。两个独立会话先预填 2048 个 token，再输入 7 个 token 命中稠密掩码路径，最后续算一步。比较原版和生成版的调度次数、7 行隐藏状态和下一步全部 logits。未命中目标内核时测试失败。Gabbro 源码和服务二进制保持不变。
+
+**验证边界**　参考前端使用含 `Copy` 和简化 `MutSlice` 的最小 core，仍带有 x86-64 目标假设。契约检查仅支持无符号整数、比较、蕴含和正整数常量除法，最多 64 条路径。需要信任 MIR 导出、契约翻译、AnTT 原生扩展及平台编译器。当前生成器只支持上述 QSA 签名、定长查找、单行线程组和连续输出。参数名和类型由驱动读取并与 MIR 核对，线程组宽度取自常量列步长。`--check` 的证明目标只覆盖 `visible`。扫描、GPU 绑定与整张掩码靠结构检查和执行对照验收。上游正式编译器的借用检查、完整契约检查和 Darwin 自举仍待移植。
 
 ### 采集 Gabbro 解码基线
 
