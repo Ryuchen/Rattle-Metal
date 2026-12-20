@@ -1,9 +1,26 @@
+# Copyright (c) The Rust Project Contributors. Modified by Anthropic, 2026-12-14.
+# SPDX-License-Identifier: Apache-2.0
+# Darwin layout subset adapted from Rattle Layout/Rules.antt.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
 MAX_SLOTS = 510
-WIDTH = {"bool": 1, "u8": 8, "u32": 32, "i32": 32, "usize": 64, "unit": 0}
+WIDTH = {
+    "bool": 1,
+    "u8": 8,
+    "u16": 16,
+    "u64": 64,
+    "ptr": 64,
+    "u32": 32,
+    "i8": 8,
+    "i16": 16,
+    "i32": 32,
+    "i64": 64,
+    "isize": 64,
+    "usize": 64,
+    "unit": 0,
+}
 SCALARS = set(WIDTH) - {"unit"}
 
 
@@ -20,10 +37,14 @@ class Function:
 
 
 @dataclass
-class Struct:
+class Aggregate:
     arity: int
     terms: tuple[str, ...]
-    fields: tuple[str, ...]
+    variants: tuple[tuple[str, ...], ...]
+    align: int
+    tag: str
+    numbers: tuple[int, ...]
+    orders: tuple[tuple[int, ...], ...]
 
 
 @dataclass
@@ -41,33 +62,122 @@ class Layout:
     align: int
     leaves: list[tuple[int, str]]
     fields: dict[str, tuple[str, slice]]
+    tags: tuple[int, ...] = ()
+    counts: tuple[int, ...] = ()
+    guards: dict[int, tuple[tuple[int, int], ...]] = field(default_factory=dict)
+    niches: dict[int, tuple[int, int, str]] = field(default_factory=dict)
 
 
-def layout(fields: list[str], layouts: dict[str, Layout]) -> Layout:
-    size, align = 0, 1
+def shape_of(kind, layouts):
+    if kind in SCALARS:
+        width = max(1, WIDTH[kind] // 8)
+        return Layout(width, width, [(0, kind)], {})
+    if kind not in layouts:
+        raise ValueError(f"unknown layout {kind}")
+    return layouts[kind]
+
+
+def layout(declaration, variants, layouts):
+    align = declaration.align
+    if (
+        align not in (1, 2, 4, 8, 16)
+        or not variants
+        or len(declaration.orders) > len(variants)
+    ):
+        raise ValueError("unsupported aggregate representation")
+    orders = []
+    for i, fields in enumerate(variants):
+        order = declaration.orders[i] if i < len(declaration.orders) else ()
+        if order and sorted(order) != list(range(len(fields))):
+            raise ValueError("invalid field permutation")
+        orders.append(order or tuple(range(len(fields))))
+    tag = declaration.tag
+    niches = {}
+    if tag == "auto" and len(variants) == 2 and [] in variants:
+        empty = variants.index([])
+        payload = variants[1 - empty]
+        if payload in (["bool"], ["ptr"]):
+            if declaration.numbers:
+                raise ValueError("explicit discriminants on a niche")
+            tag = "u8"
+            niches[0] = (empty, 2, "u8") if payload == ["bool"] else (empty, 0, "ptr")
+    if tag == "auto" and len(variants) > 1:
+        if any(
+            ty in ("ptr", "bool") or ty in layouts
+            for fields in variants
+            for ty in fields
+        ):
+            raise ValueError("implicit niche layout")
+        room = min(
+            (shape_of(v[o[0]], layouts).align for v, o in zip(variants, orders) if v),
+            default=1,
+        )
+        width = next(
+            n for n in (1, 2, 4, 8) if n >= room and len(variants) <= 1 << (8 * n)
+        )
+        tag = "u" + str(width * 8)
+    if tag not in ("auto", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"):
+        raise ValueError("unsupported enum tag")
     leaves = []
     paths = {}
-    for i, kind in enumerate(fields):
-        if kind in SCALARS:
-            width = max(1, WIDTH[kind] // 8)
-            child = Layout(width, width, [(0, kind)], {})
-        elif kind in layouts:
-            child = layouts[kind]
-        else:
-            raise ValueError(f"unsupported field type {kind}")
-        size = (size + child.align - 1) & -child.align
-        align = max(align, child.align)
-        start = len(leaves)
-        if start + len(child.leaves) > MAX_SLOTS:
-            raise ValueError("ARM64 frame too large")
-        leaves.extend((size + offset, ty) for offset, ty in child.leaves)
-        paths[str(i)] = kind, slice(start, len(leaves))
-        for sub, (ty, region) in child.fields.items():
-            paths[f"{i}.{sub}"] = ty, slice(start + region.start, start + region.stop)
-        size += child.size
+    guards = {}
+    tags = ()
+    size = 0
+    if tag != "auto":
+        width = WIDTH[tag]
+        if len(declaration.numbers) > len(variants):
+            raise ValueError("too many discriminants")
+        tags = tuple(
+            (declaration.numbers[i] if i < len(declaration.numbers) else i)
+            % (1 << width)
+            for i in range(len(variants))
+        )
+        if len(set(tags)) != len(tags):
+            raise ValueError("duplicate enum discriminant")
+        size = width // 8
+        align = max(size, align)
+        leaves.append((0, tag))
+    for variant, (fields, order) in enumerate(zip(variants, orders)):
+        end = WIDTH[tag] // 8 if tags and 0 not in niches else 0
+        children = [shape_of(ty, layouts) for ty in fields]
+        offsets = {}
+        for i in order:
+            child = children[i]
+            end = (end + child.align - 1) & -child.align
+            align = max(align, child.align)
+            offsets[i] = end
+            end += child.size
+        size = max(size, end)
+        for i, child in enumerate(children):
+            start = len(leaves)
+            if start + len(child.leaves) > MAX_SLOTS:
+                raise ValueError("ARM64 frame too large")
+            niches.update((start + j, info) for j, info in child.niches.items())
+            for j, (off, ty) in enumerate(child.leaves):
+                tests = ((0, tags[variant]),) if tags else ()
+                tests += tuple((start + k, n) for k, n in child.guards.get(j, ()))
+                if tests:
+                    guards[len(leaves)] = tests
+                leaves.append((offsets[i] + off, ty))
+            name = f"{variant}:{i}" if variant else str(i)
+            paths[name] = fields[i], slice(start, len(leaves))
+            for sub, (ty, region) in child.fields.items():
+                paths[f"{name}.{sub}"] = (
+                    ty,
+                    slice(start + region.start, start + region.stop),
+                )
     if not size:
         raise ValueError("empty aggregate")
-    return Layout((size + align - 1) & -align, align, leaves, paths)
+    return Layout(
+        (size + align - 1) & -align,
+        align,
+        leaves,
+        paths,
+        tags,
+        tuple(map(len, variants)),
+        guards,
+        niches,
+    )
 
 
 def at(values, index):
@@ -77,12 +187,20 @@ def at(values, index):
 
 
 def specialize(
-    functions: dict[str, Function], structs: dict[str, Struct], impls: dict[str, Impl]
+    functions: dict[str, Function],
+    structs: dict[str, Aggregate],
+    impls: dict[str, Impl],
+    *,
+    roots=None,
+    type_ids=None,
 ) -> list[Function]:
+    library = roots is not None
     instances = {}
     pending = []
     layouts = {}
     witnesses = {}
+    if type_ids is None:
+        type_ids = {}
     instances_by_type = {}
     depths = {}
     methods = {name.split("_")[0] for impl in impls.values() for name in impl.methods}
@@ -98,14 +216,17 @@ def specialize(
             raise ValueError(f"unsupported type arguments for {fn.name}: {args}")
         key = ident, args
         if key not in instances:
-            name = fn.name + ("__method" + ident if ident in methods else "")
+            name = fn.name + (
+                "__method" + ident if ident in methods and not library else ""
+            )
             instances[key] = name + "".join("__" + kind for kind in args)
             pending.append(key)
         return instances[key]
 
-    for ident, fn in functions.items():
-        if not fn.arity and ident not in methods:
-            schedule(ident, ())
+    if roots is None:
+        roots = [i for i, fn in functions.items() if not fn.arity and i not in methods]
+    for ident in roots:
+        schedule(ident, ())
 
     def instantiate(term, types):
         if term.startswith("g"):
@@ -124,7 +245,9 @@ def specialize(
         depth = 1 + max((depths.get(arg, 0) for arg in actual), default=0)
         if depth > 128:
             raise ValueError("MIR type depth limit")
-        concrete = base if not actual else f"{base}_{len(instances_by_type)}"
+        concrete = (
+            base if not actual else f"{base}_{type_ids.setdefault(key, len(type_ids))}"
+        )
         instances_by_type[key] = concrete
         depths[concrete] = depth
         if base.startswith("w"):
@@ -140,8 +263,11 @@ def specialize(
             bindings = list(actual)
             for value in declaration.terms:
                 bindings.append(instantiate(value, bindings))
-            fields = [instantiate(t, bindings) for t in declaration.fields]
-            layouts[concrete] = layout(fields, layouts)
+            variants = [
+                [instantiate(t, bindings) for t in fields]
+                for fields in declaration.variants
+            ]
+            layouts[concrete] = layout(declaration, variants, layouts)
         return concrete
 
     def witness_of(concrete):
@@ -188,6 +314,7 @@ def specialize(
             return ["v" + out for out in split(value[1:], kind)]
 
         def project(kind, path):
+            path = path.removeprefix("0:")
             if kind not in layouts or path not in layouts[kind].fields:
                 raise ValueError("struct field out of range")
             return layouts[kind].fields[path]
@@ -202,7 +329,41 @@ def specialize(
         for i, ty in enumerate(locals_[: len(fn.locals)]):
             if ty in layouts:
                 split(str(i), ty)
-        for op, *parts in fn.steps:
+
+        def generic_call(dst, target, bound, indices, operands):
+            dynamic = {i[1:].split(":")[0] for i in indices if i.startswith("d")}
+            if not dynamic:
+                name = schedule(target, bound + tuple(at(types, i) for i in indices))
+                steps.append(("invoke", dst, name, *operands))
+                return
+            if len(dynamic) != 1:
+                raise ValueError("multiple independent dynamic tables")
+            pointer = dynamic.pop()
+            candidates = [
+                (pc, at(types, step[2]))
+                for pc, step in enumerate(fn.steps)
+                if step[:2] == ("table", pointer)
+            ]
+            if not candidates:
+                raise ValueError("dynamic type set not local to caller")
+            for pc, concrete in candidates:
+                impl, bindings = witness_of(concrete)
+                args = []
+                for i in indices:
+                    if not i.startswith("d"):
+                        args.append(at(types, i))
+                    elif ":" in i:
+                        args.append(at(bindings, at(impl.parts, i.split(":")[1])))
+                    else:
+                        args.append(concrete)
+                name = schedule(target, bound + tuple(args))
+                steps.append(("if_table", "v" + pointer, str(pc)))
+                steps.append(("invoke", dst, name, *operands))
+                steps.append(("else",))
+            steps.append(("unreachable",))
+            steps.extend([("endif",)] * len(candidates))
+
+        for pc, (op, *parts) in enumerate(fn.steps):
             if op in ("apply", "method"):
                 if op == "method":
                     dst, witness, trait, method, *operands = parts
@@ -216,18 +377,68 @@ def specialize(
                     dst, callee, *operands = parts
                     target, *indices = callee.split("_")
                     bound = ()
-                name = schedule(target, bound + tuple(at(types, i) for i in indices))
-                steps.append(("invoke", dst, name, *operands))
+                generic_call(dst, target, bound, indices, operands)
+            elif op == "table":
+                dst, witness = parts
+                impl, bindings = witness_of(at(types, witness))
+                entries = []
+                for method in impl.methods:
+                    target, *indices = method.split("_")
+                    entries.append(
+                        schedule(target, tuple(at(bindings, i) for i in indices))
+                    )
+                steps.append(("vtable", dst, str(pc), impl.trait, *entries))
+            elif op == "fnptr":
+                dst, callee = parts
+                target, *indices = callee.split("_")
+                name = schedule(target, tuple(at(types, i) for i in indices))
+                steps.append(("code", dst, name))
+            elif op in ("size", "align"):
+                dst, kind = parts
+                shape = shape_of(resolve(kind), layouts)
+                steps.append(
+                    ("set", dst, f"usize_{shape.size if op == 'size' else shape.align}")
+                )
             elif op == "construct":
-                dst, kind, *inputs = parts
+                dst, kind, variant, *inputs = parts
                 kind = resolve(kind)
-                if kind not in layouts:
-                    raise ValueError("unknown struct constructor")
-                flattened = []
+                shape = shape_of(kind, layouts)
+                if len(inputs) != at(shape.counts, variant):
+                    raise ValueError("invalid constructor arity")
+                flattened = [ty + "_0" for _, ty in shape.leaves]
+                if shape.tags:
+                    flattened[0] = (
+                        shape.leaves[0][1] + "_" + str(at(shape.tags, variant))
+                    )
                 for i, value in enumerate(inputs):
-                    ty, _ = project(kind, str(i))
-                    flattened.extend(values(value, ty))
+                    ty, region = project(kind, f"{variant}:{i}")
+                    flattened[region] = values(value, ty)
                 assign(dst, kind, flattened)
+            elif op in ("variant", "variant_at"):
+                dst, index, *extra = parts
+                if op == "variant_at":
+                    if index not in storage or storage[index][0] != resolve(extra[0]):
+                        raise ValueError("invalid enum storage")
+                    kind, fields = storage[index]
+                else:
+                    if not index.startswith("v"):
+                        raise ValueError("invalid enum operand")
+                    kind = at(locals_, index[1:])
+                shape = shape_of(kind, layouts)
+                if not shape.tags:
+                    if not shape.counts:
+                        raise ValueError("expected an aggregate")
+                    steps.append(("set", dst, "u32_0"))
+                    continue
+                if op == "variant_at":
+                    addr, ty = fields[0]
+                    local = str(len(locals_))
+                    locals_.append(ty)
+                    steps.append(("load", local, addr, ty))
+                    value = "v" + local
+                else:
+                    value = values(index, kind)[0]
+                steps.append(("decode_tag", dst, value, *map(str, shape.tags)))
             elif op == "extract":
                 dst, value, index = parts
                 if not value.startswith("v"):

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import struct
 
-from specialize import Function, Impl, Struct, specialize
+from specialize import Aggregate, Function, Impl, specialize
 
 SOURCE = b"178810e5606b0129"
 MASK = (1 << 64) - 1
@@ -24,6 +24,18 @@ def checksum(data: bytes) -> bytes:
     for lane in lanes:
         state = mix(state, lane)
     return state.to_bytes(8, "little")
+
+
+INTEGERS = {
+    0: "u8",
+    1: "u16",
+    2: "u32",
+    3: "u64",
+    5: "i8",
+    6: "i16",
+    7: "i32",
+    8: "i64",
+}
 
 
 class Reader:
@@ -79,12 +91,12 @@ class Reader:
             return f"g{self.count()}"
         if tag == 4:
             return "raw_pointer"
-        if tag in (0, 1, 2, 5):
-            return {0: "unit", 1: "bool", 2: "usize", 5: "ptr"}[tag]
+        if tag in (0, 1, 2, 3, 5):
+            return {0: "unit", 1: "bool", 2: "usize", 3: "isize", 5: "ptr"}[tag]
         if tag == 6:
             kind = self.number()
-            if kind in (0, 2, 7):
-                return {0: "u8", 2: "u32", 7: "i32"}[kind]
+            if kind in INTEGERS:
+                return INTEGERS[kind]
         raise ValueError(f"unsupported packed MIR type {tag}")
 
     def term(self):
@@ -119,14 +131,19 @@ class Reader:
         return "opaque"
 
     def generic_argument(self):
-        if self.number() != 0:
-            raise ValueError("runtime generic argument")
-        return self.count()
+        kind = self.number()
+        if kind == 0:
+            return str(self.count())
+        pointer = self.operand()
+        if kind not in (1, 2) or not pointer.startswith("v"):
+            raise ValueError("unsupported runtime argument")
+        return "d" + pointer[1:] + (f":{self.count()}" if kind == 2 else "")
 
     def field(self):
-        if self.number() or self.count():
+        if self.number():
             raise ValueError("unsupported projection")
-        return str(self.count())
+        variant, index = self.count(), self.count()
+        return f"{variant}:{index}" if variant else str(index)
 
     def operand(self):
         tag = self.number()
@@ -150,24 +167,43 @@ class Reader:
             return ("set", dst, self.operand())
         if tag == 10:
             kind = self.ty()
-            self.empty("enum constructor")
-            return ("construct", dst, kind, *self.sequence(Reader.operand))
+            return (
+                "construct",
+                dst,
+                kind,
+                str(self.count()),
+                *self.sequence(Reader.operand),
+            )
         if tag == 11:
             value = self.operand()
-            self.empty("enum extraction")
-            return ("extract", dst, value, str(self.count()))
+            return ("extract", dst, value, f"{self.count()}:{self.count()}")
+        if tag == 12:
+            return ("variant", dst, self.operand())
+        if tag == 15:
+            ptr, kind, fields = self.place()
+            if fields:
+                raise ValueError("projected enum tag")
+            return ("variant_at", dst, ptr, kind)
+        if tag in (16, 17):
+            return ("size" if tag == 16 else "align", dst, self.ty())
+        if tag == 22:
+            self.empty("non-function pointer")
+            return ("fnptr", dst, self.target(str(self.number(8))))
+        if tag == 24:
+            return ("table", dst, str(self.count()))
         if tag == 13:
             ptr, kind, fields = self.place()
             if fields:
                 return ("field", dst, ptr, fields, kind)
             return ("load", dst, ptr, kind)
-        if tag == 4:
-            cast = self.ty(), self.ty()
-            if cast == ("bool", "u32"):
-                return ("flag", dst, self.operand())
-            if cast == ("u32", "usize"):
-                return ("widen", dst, self.operand())
-            raise ValueError(f"unsupported MIR cast {cast}")
+        if tag in (4, 5):
+            return (
+                "cast" if tag == 4 else "truncate",
+                dst,
+                self.ty(),
+                self.ty(),
+                self.operand(),
+            )
         if tag == 2:
             op = self.number()
             names = {
@@ -200,6 +236,23 @@ class Reader:
             return (names[op], dst, self.operand(), self.operand(), ty)
         raise ValueError(f"unsupported MIR rvalue {tag}")
 
+    def target(self, name):
+        return name + "".join(f"_{i}" for i in self.sequence(Reader.generic_argument))
+
+    def key(self):
+        tag = self.number()
+        if tag == 0:
+            return self.count()
+        if tag == 1:
+            return self.number(8)
+        raise ValueError("unsupported switch key")
+
+    def arm(self, depth):
+        keys = self.sequence(Reader.key)
+        body = []
+        self.body(body, depth + 1)
+        return "k" + "".join(f"_{n}" for n in keys), body
+
     def body(self, steps, depth=0):
         if depth > 128:
             raise ValueError("MIR nesting limit")
@@ -224,19 +277,30 @@ class Reader:
                     prefix = ("apply", dst)
                     target = str(reader.number(8))
                 elif call_kind == 1:
-                    prefix = (
-                        "method",
-                        dst,
-                        str(reader.generic_argument()),
-                        str(reader.number(8)),
-                    )
+                    witness = reader.number()
+                    if witness == 0:
+                        prefix = ("method", dst, str(reader.count()))
+                    elif witness == 1:
+                        prefix = ("dispatch", dst, reader.operand())
+                    else:
+                        raise ValueError("unsupported witness projection")
+                    prefix += (str(reader.number(8)),)
                     target = str(reader.count())
+                elif call_kind == 2:
+                    steps.append(
+                        (
+                            "indirect",
+                            dst,
+                            reader.operand(),
+                            *reader.sequence(Reader.operand),
+                        )
+                    )
+                    continue
                 else:
-                    raise ValueError("indirect call")
-                target += "".join(
-                    f"_{i}" for i in reader.sequence(Reader.generic_argument)
+                    raise ValueError("unsupported function reference")
+                steps.append(
+                    (*prefix, reader.target(target), *reader.sequence(Reader.operand))
                 )
-                steps.append((*prefix, target, *reader.sequence(Reader.operand)))
             elif tag == 6:
                 slot = str(reader.count())
                 steps.append(("alloc", slot, reader.ty()))
@@ -248,6 +312,15 @@ class Reader:
                 steps.append(("else",))
                 reader.body(steps, depth + 1)
                 steps.append(("endif",))
+            elif tag == 9:
+                value = reader.operand()
+                arms = reader.sequence(lambda r: r.arm(depth))
+                for keys, body in arms:
+                    steps.append(("case", value, keys))
+                    steps.extend(body)
+                    steps.append(("else",))
+                reader.body(steps, depth + 1)
+                steps.extend([("endif",)] * len(arms))
             elif tag in (10, 11):
                 steps.append(("block" if tag == 10 else "loop",))
                 reader.body(steps, depth + 1)
@@ -267,6 +340,12 @@ class Reader:
             f"_{i}" for i in self.sequence(Reader.count)
         )
 
+    def discriminant(self):
+        negative, distance = self.number(), self.number(8)
+        if negative > 1 or distance >= 1 << 63:
+            raise ValueError("invalid discriminant")
+        return -1 - distance if negative else distance
+
     def declaration(self):
         tag = self.number()
         if tag == 1:
@@ -283,17 +362,17 @@ class Reader:
         arity = self.count()
         terms = tuple(self.sequence(Reader.term))
         variants = self.sequence(lambda r: tuple(r.sequence(Reader.ty)))
-        if len(variants) != 1 or not variants[0]:
-            raise ValueError("expected a nonempty struct")
-        self.empty("field orders")
-        self.empty("discriminants")
-        self.empty("explicit tag")
-        if self.number(8) != 1:
-            raise ValueError("explicit alignment")
+        orders = tuple(self.sequence(lambda r: tuple(r.sequence(Reader.count))))
+        numbers = tuple(self.sequence(Reader.discriminant))
+        explicit = self.number()
+        tag = INTEGERS.get(self.number()) if explicit else "auto"
+        if explicit > 1 or tag is None:
+            raise ValueError("unsupported tag type")
+        alignment = self.number(8)
         self.empty("custom valid range")
         self.empty("hidden niche")
         self.done()
-        return Struct(arity, terms, variants[0])
+        return Aggregate(arity, terms, tuple(variants), alignment, tag, numbers, orders)
 
     def function(self, name):
         arity = self.count()

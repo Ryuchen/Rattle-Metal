@@ -86,11 +86,17 @@ COMPILER := compiler/scalar.py compiler/darwin.py compiler/Darwin.antt compiler/
 
 ARM64 := compiler/arm64.py compiler/packed.py compiler/specialize.py compiler/group.py $(COMPILER)
 
-.PHONY: antt-host
+.PHONY: antt-host formal-antt
+formal-antt: .build/antt-qsa.o
+	bash compiler/antt-host.sh "$(ANTT_SHIMS)"
+	xcrun clang -arch arm64 -Wall -Wextra -Werror -Iruntime -I.build/antt-formal tests/antt.c $< .build/antt-host/target/release/examples/libformal.a -o .build/antt-formal/probe
+	python3 -B tests/verify_facade.py .build/antt-formal/facade.h .build/antt-formal/probe rattle_shim_
+	.build/antt-formal/probe .build/antt-formal/cache
+
 antt-host: .build/antt-qsa.o
 	bash compiler/antt-host.sh
 	xcrun clang -arch arm64 -Wall -Wextra -Werror -Iruntime -I.build/antt-host tests/antt.c $< .build/antt-host/target/release/examples/libbridge.a -o .build/antt-probe
-	python3 -B tests/verify_facade.py .build/antt-host/facade.h .build/antt-probe
+	python3 -B tests/verify_facade.py .build/antt-host/facade.h .build/antt-probe rattle_facade_
 	.build/antt-probe .build/antt-host/cache
 
 .build/antt-qsa.o: tests/frontend/qsa.rt $(ARM64)
@@ -149,6 +155,16 @@ state-check: .build/state
 
 examples:
 	$(ANTT) check --no-cache $(RATTLE)/antt/lib/native/src/OmegaExamples.antt
+
+BODIES ?= $(wildcard .build/bodies/*)
+.PHONY: std-objects compare-std
+compare-std:
+	python3 -B tests/compare_mir.py "$(BODIES)" "$(LINUX_STAGE1)"
+
+std-objects:
+	python3 -B compiler/library.py "$(BODIES)"
+	xcrun clang -arch arm64 -Wall -Wextra -Werror tests/library.c .build/library.o -o .build/test-library
+	.build/test-library
 
 .PHONY: setup-bootstrap bootstrap-inputs bootstrap-core bootstrap-std bootstrap-bodies
 setup-bootstrap: setup

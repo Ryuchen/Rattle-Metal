@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from library import compile_items
 from packed import checksum
 
 # Hand-encoded probe::block_col with the pinned compiler's file and MIR layouts.
@@ -19,6 +20,10 @@ EXAMPLE = HEADER + bytes.fromhex(
     "0000 4dea399d2c5d60e5"
 )
 DRIVER = [sys.executable, "-B", "compiler/arm64.py"]
+
+
+def ident(value):
+    return value.to_bytes(8, "little")
 
 
 def sequence(*items):
@@ -37,6 +42,32 @@ def item(ident, name, data):
 
 
 class Native(unittest.TestCase):
+    def test_library_generic_layouts(self):
+        ir = (
+            "|type 1 1/1 auto/g0"
+            "|fn 2 _102 usize 1//usize;size 0 g0;return v0"
+            "|fn 3 _97 usize 0 u32 n1_0//usize;call 0 2_1;return v0"
+            "|fn 4 _98 usize 0 u64 n1_0//usize;call 0 2_1;return v0"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            work = output / "build"
+            work.mkdir()
+            batch = work / "Batch.antt"
+            batch.write_text("failures = []; skipped = [];")
+            compile_items([(batch, ir)], work, output)
+            main = work / "main.c"
+            main.write_text(
+                "#include <stdio.h>\n"
+                "extern size_t rattle_a(void), rattle_b(void);\n"
+                'int main(void) { printf("%zu %zu", rattle_a(), rattle_b()); }'
+            )
+            exe = work / "check"
+            subprocess.run(
+                ["xcrun", "clang", main, output / "library.o", "-o", exe], check=True
+            )
+            self.assertEqual(subprocess.check_output([exe]), b"4 8")
+
     def test_packed(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp, "qsa.mir")
@@ -176,9 +207,6 @@ class Native(unittest.TestCase):
             self.assertEqual(subprocess.check_output([target, "11", "31"]), b"31\n")
 
     def test_packed_trait(self):
-        def ident(value):
-            return value.to_bytes(8, "little")
-
         u32 = bytes.fromhex("0602")
         score = (
             bytes(2)
@@ -227,6 +255,88 @@ class Native(unittest.TestCase):
             error = subprocess.run(command, capture_output=True, check=False)
             self.assertNotEqual(error.returncode, 0)
             self.assertIn(b"trait witness mismatch", error.stderr)
+
+    def test_dynamic_method(self):
+        u32 = bytes.fromhex("0602")
+
+        def constant(n):
+            return b"\1" + u32 + ident(n)
+
+        def method(n):
+            return (
+                bytes(2)
+                + sequence(u32)
+                + u32
+                + bytes(2)
+                + sequence(b"\r" + constant(n))
+            )
+
+        def witness(fn):
+            return (
+                b"\1"
+                + ident(6)
+                + b"\0"
+                + sequence(b"\0" + u32)
+                + sequence(b"\0")
+                + b"\0"
+                + sequence(ident(fn) + b"\0")
+            )
+
+        generic = b"\x09\x00"
+        apply = (
+            b"\2\0"
+            + sequence(generic)
+            + u32
+            + sequence(u32)
+            + b"\0"
+            + sequence(
+                bytes.fromhex("0401010001") + ident(6) + bytes(2) + sequence(bytes(2)),
+                bytes.fromhex("0d0001"),
+            )
+        )
+        terms = sequence(b"\x08" + ident(4) + b"\0", b"\x08" + ident(5) + b"\0")
+        body = sequence(
+            bytes.fromhex("00010217 0602 0000") + constant(1),
+            bytes.fromhex("080001")
+            + sequence(bytes.fromhex("00021800"))
+            + sequence(bytes.fromhex("00021801")),
+            bytes.fromhex("04030101 0002") + ident(6) + bytes(2) + sequence(bytes(2)),
+            bytes.fromhex("040400")
+            + ident(7)
+            + sequence(bytes.fromhex("02000200"), bytes.fromhex("010002"))
+            + sequence(bytes(2)),
+            bytes.fromhex("0005020000060200030004"),
+            bytes.fromhex("0d0005"),
+        )
+        main = (
+            b"\0"
+            + terms
+            + sequence(u32)
+            + u32
+            + sequence(b"\1", b"\5", u32, u32, u32)
+            + b"\0"
+            + body
+        )
+        unit = (
+            b"\4"
+            + item(7, b"apply", apply)
+            + item(1, b"choose", main)
+            + item(2, b"left", method(7))
+            + item(3, b"right", method(11))
+            + b"\2"
+            + item(4, b"A", witness(2))
+            + item(5, b"B", witness(3))
+            + b"\0"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "choose.mir")
+            target = Path(tmp, "choose")
+            source.write_bytes(HEADER + unit + checksum(unit))
+            subprocess.run(
+                [*DRIVER, "--entry", "choose", source, "-o", target], check=True
+            )
+            self.assertEqual(subprocess.check_output([target, "0"]), b"14\n")
+            self.assertEqual(subprocess.check_output([target, "1"]), b"22\n")
 
     def test_darwin(self):
         with tempfile.TemporaryDirectory() as tmp:

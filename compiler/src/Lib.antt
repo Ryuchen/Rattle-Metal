@@ -1,11 +1,15 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Minimal core adapted from Rattle library/core/src/{marker,slice}.rt.
 from Prim.Native.String use ◌++◌
 from RattleIeee.Float use Format
+from RattleLanguage.Value use to_bits
 use RattleLanguage.Syntax as Mir
 from RattleReference.Names.Items use Items, item
-from RattleReference.Encoding.BuiltIn use Definition, of_code, of_impl, of_type
+from RattleReference.Encoding.BuiltIn use Definition, of_code, of_impl, of_static, of_thread_local, of_type
 from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
-    List, String, Text, [], accepted, digits_of, false, get_or, length, none, refused, suc, take, text, zero, ℕ, ◌-◌, ◌∷◌
+    List, String, Text, [], accepted, digits_of, get_or, length, map, none, refused, some, take, text, zero, ℕ, ◌-◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate
 from RattleReference.Program.Linking use Compiled, no_crates
@@ -20,8 +24,14 @@ num n = decimal (digits_of n)
 
 abbrev ty : Mir.Ty → String
 ty (Mir.int Mir.u32) = "u32"
+ty (Mir.int Mir.i8) = "i8"
+ty (Mir.int Mir.i16) = "i16"
 ty (Mir.int Mir.i32) = "i32"
+ty (Mir.int Mir.i64) = "i64"
+ty Mir.isize = "isize"
 ty (Mir.int Mir.u8) = "u8"
+ty (Mir.int Mir.u16) = "u16"
+ty (Mir.int Mir.u64) = "u64"
 ty Mir.bool = "bool"
 ty (Mir.float Format.binary32) = "f32"
 ty Mir.usize = "usize"
@@ -42,6 +52,12 @@ abbrev symbol : Text → String
 symbol [] = ""
 symbol (x ∷ xs) = "_" ++ num x ++ symbol xs
 
+abbrev function_name : Items → ℕ → String
+function_name items id = elim items.count [
+  | zero ↦ symbol (text ("item_" ++ num id))
+  | _ ↦ symbol (item items id).name
+]
+
 abbrev operands : List Mir.Operand → String
 operands [] = ""
 operands (x ∷ xs) = operand x ++ operands xs
@@ -53,7 +69,10 @@ indices (i ∷ rest) = "_" ++ num i ++ indices rest
 abbrev arguments : List Mir.GenericArg → String
 arguments [] = ""
 arguments (Mir.known i ∷ rest) = "_" ++ num i ++ arguments rest
-arguments _ = "unsupported"
+arguments (Mir.from_table (Mir.copy p) ∷ rest) = "_d" ++ num p ++ arguments rest
+arguments (Mir.table_part (Mir.copy p) i ∷ rest) =
+    "_d" ++ num p ++ ":" ++ num i ++ arguments rest
+arguments _ = "_unsupported"
 
 abbrev term : Mir.Term → String
 term (Mir.type_term t) = ty t
@@ -93,6 +112,16 @@ mod _ (terms : List Mir.Term) where
       ";field " ++ num i ++ " " ++ num p ++ " " ++ num field
   assign i (Mir.load (Mir.field_of parent zero field)) =
       ";field " ++ num i ++ " " ++ projection parent ++ num field
+  assign i (Mir.load (Mir.field_of (Mir.deref (Mir.copy p) t) v field)) =
+      ";field " ++ num i ++ " " ++ num p ++ " " ++ num v ++ ":" ++ num field ++ " " ++ ty t
+  assign i (Mir.function_pointer (Mir.function f ts)) =
+      ";fnptr " ++ num i ++ " " ++ num f ++ arguments ts
+  assign i (Mir.table_pointer w) = ";table " ++ num i ++ " " ++ num w
+  assign i (Mir.variant_at (Mir.deref (Mir.copy p) t)) =
+      ";variant_at " ++ num i ++ " " ++ num p ++ " " ++ ty t
+  assign i (Mir.variant_of x) = ";variant " ++ num i ++ operand x
+  assign i (Mir.size_of t) = ";size " ++ num i ++ " " ++ ty t
+  assign i (Mir.align_of t) = ";align " ++ num i ++ " " ++ ty t
   assign i (Mir.binary (Mir.sub Mir.strict) Mir.usize x y) =
       ";sub " ++ num i ++ operand x ++ operand y
   assign i (Mir.address_of (Mir.further (Mir.deref p (Mir.int Mir.u8)) index)) =
@@ -125,6 +154,10 @@ mod _ (terms : List Mir.Term) where
   assign i (Mir.binary Mir.ge (Mir.int Mir.u32) x y) = ";ge " ++ num i ++ operand x ++ operand y
   assign i (Mir.binary Mir.eq (Mir.int Mir.u32) x y) = ";eq " ++ num i ++ operand x ++ operand y
   assign i (Mir.cast Mir.bool (Mir.int Mir.u32) x) = ";flag " ++ num i ++ operand x
+  assign i (Mir.cast a b x) =
+      ";cast " ++ num i ++ " " ++ ty a ++ " " ++ ty b ++ operand x
+  assign i (Mir.truncating_cast a b x) =
+      ";truncate " ++ num i ++ " " ++ ty a ++ " " ++ ty b ++ operand x
   assign i (Mir.binary (Mir.add Mir.strict) (Mir.float Format.binary32) x y) =
       ";fadd " ++ num i ++ operand x ++ operand y
   assign i (Mir.binary (Mir.mul Mir.strict) (Mir.float Format.binary32) x y) =
@@ -142,43 +175,56 @@ mod _ (terms : List Mir.Term) where
         | Mir.shl Mir.strict ↦ "shl" | Mir.shr Mir.strict ↦ "shr"
         | _ ↦ "unsupported-rvalue"
       ] in ";" ++ name ++ " " ++ num i ++ operand x ++ operand y
-  assign i (Mir.construct t zero fields) =
-      ";construct " ++ num i ++ " " ++ ty t ++ operands fields
-  assign i (Mir.extract x zero field) =
-      ";extract " ++ num i ++ operand x ++ " " ++ num field
+  assign i (Mir.construct t v fields) =
+      ";construct " ++ num i ++ " " ++ ty t ++ " " ++ num v ++ operands fields
+  assign i (Mir.extract x v field) =
+      ";extract " ++ num i ++ operand x ++ " " ++ num v ++ ":" ++ num field
   assign _ _ = ";unsupported-rvalue"
 
 mod _ (items : Items) (terms : List Mir.Term) where
-  abbrev emit : Mir.Body → String
-  emit Mir.skip = ""
-  emit (Mir.seq (Mir.block inner) rest) = ";block" ++ emit inner ++ ";end" ++ emit rest
-  emit (Mir.seq (Mir.cond x Mir.skip (Mir.seq (Mir.exit zero) Mir.skip)) rest) =
-      ";unless" ++ operand x ++ emit rest
-  emit (Mir.seq (Mir.cond x left_body right_body) rest) =
-      ";if" ++ operand x ++ emit left_body ++ ";else" ++ emit right_body ++ ";endif" ++ emit rest
-  emit (Mir.seq (Mir.loop inner) rest) = ";loop" ++ emit inner ++ ";repeat" ++ emit rest
-  emit (Mir.seq (Mir.exit depth) _) = ";exit " ++ num depth
-  emit (Mir.seq Mir.unreachable _) = ";unreachable"
-  emit (Mir.seq (Mir.call i (Mir.function fn []) [ x, y, z ]) rest) =
-      ";call " ++ num i ++ " " ++ num fn ++ operand x ++ operand y ++ operand z ++ emit rest
-  emit (Mir.seq (Mir.call i (Mir.function fn []) xs) rest) =
-      ";invoke " ++ num i ++ " " ++ symbol (item items fn).name ++ operands xs ++ emit rest
-  emit (Mir.seq (Mir.call i (Mir.function fn ts) xs) rest) =
-      ";apply " ++ num i ++ " " ++ num fn ++ arguments ts ++ operands xs ++ emit rest
-  emit (Mir.seq (Mir.call i (Mir.method (Mir.known witness) trait method ts) xs) rest) =
-      ";method " ++ num i ++ " " ++ num witness ++ " " ++ num trait ++ " " ++ num method
-        ++ arguments ts ++ operands xs ++ emit rest
-  emit (Mir.seq (Mir.with_storage p t inner) rest) =
-      ";alloc " ++ num p ++ " " ++ ty t ++ emit inner ++ ";free " ++ num p ++ emit rest
-  emit (Mir.seq (Mir.store (Mir.field_of (Mir.deref (Mir.copy p) t) zero field) x) rest) =
-      ";store_field " ++ num p ++ " " ++ num field ++ " " ++ ty t ++ operand x ++ emit rest
-  emit (Mir.seq (Mir.store (Mir.field_of parent zero field) x) rest) =
-      ";store_field " ++ projection parent ++ num field ++ operand x ++ emit rest
-  emit (Mir.seq (Mir.store (Mir.deref (Mir.copy p) t) x) rest) =
-      ";store " ++ num p ++ " " ++ ty t ++ operand x ++ emit rest
-  emit (Mir.seq (Mir.assign i value) rest) = assign terms i value ++ emit rest
-  emit (Mir.seq (Mir.return x) Mir.skip) = ";return" ++ operand x
-  emit _ = ";unsupported-statement"
+  abbrev mutual
+    cases : Mir.Operand → Mir.Arms → String
+    cases x (Mir.otherwise body) = emit body
+    cases x (Mir.arm keys body others) =
+        ";case" ++ operand x ++ " k" ++ indices keys ++ emit body
+          ++ ";else" ++ cases x others ++ ";endif"
+
+    emit : Mir.Body → String
+    emit (Mir.seq (Mir.switch x arms) rest) = cases x arms ++ emit rest
+    emit Mir.skip = ""
+    emit (Mir.seq (Mir.block inner) rest) = ";block" ++ emit inner ++ ";end" ++ emit rest
+    emit (Mir.seq (Mir.cond x Mir.skip (Mir.seq (Mir.exit zero) Mir.skip)) rest) =
+        ";unless" ++ operand x ++ emit rest
+    emit (Mir.seq (Mir.cond x left_body right_body) rest) =
+        ";if" ++ operand x ++ emit left_body ++ ";else" ++ emit right_body ++ ";endif" ++ emit rest
+    emit (Mir.seq (Mir.loop inner) rest) = ";loop" ++ emit inner ++ ";repeat" ++ emit rest
+    emit (Mir.seq (Mir.exit depth) _) = ";exit " ++ num depth
+    emit (Mir.seq Mir.unreachable _) = ";unreachable"
+    emit (Mir.seq (Mir.call i (Mir.indirect p) xs) rest) =
+        ";indirect " ++ num i ++ operand p ++ operands xs ++ emit rest
+    emit (Mir.seq (Mir.call i (Mir.method (Mir.from_table p) trait method ts) xs) rest) =
+        ";dispatch " ++ num i ++ operand p ++ " " ++ num trait ++ " " ++ num method
+          ++ arguments ts ++ operands xs ++ emit rest
+    emit (Mir.seq (Mir.call i (Mir.function fn []) [ x, y, z ]) rest) =
+        ";call " ++ num i ++ " " ++ num fn ++ operand x ++ operand y ++ operand z ++ emit rest
+    emit (Mir.seq (Mir.call i (Mir.function fn []) xs) rest) =
+        ";invoke " ++ num i ++ " " ++ function_name items fn ++ operands xs ++ emit rest
+    emit (Mir.seq (Mir.call i (Mir.function fn ts) xs) rest) =
+        ";apply " ++ num i ++ " " ++ num fn ++ arguments ts ++ operands xs ++ emit rest
+    emit (Mir.seq (Mir.call i (Mir.method (Mir.known witness) trait method ts) xs) rest) =
+        ";method " ++ num i ++ " " ++ num witness ++ " " ++ num trait ++ " " ++ num method
+          ++ arguments ts ++ operands xs ++ emit rest
+    emit (Mir.seq (Mir.with_storage p t inner) rest) =
+        ";alloc " ++ num p ++ " " ++ ty t ++ emit inner ++ ";free " ++ num p ++ emit rest
+    emit (Mir.seq (Mir.store (Mir.field_of (Mir.deref (Mir.copy p) t) zero field) x) rest) =
+        ";store_field " ++ num p ++ " " ++ num field ++ " " ++ ty t ++ operand x ++ emit rest
+    emit (Mir.seq (Mir.store (Mir.field_of parent zero field) x) rest) =
+        ";store_field " ++ projection parent ++ num field ++ operand x ++ emit rest
+    emit (Mir.seq (Mir.store (Mir.deref (Mir.copy p) t) x) rest) =
+        ";store " ++ num p ++ " " ++ ty t ++ operand x ++ emit rest
+    emit (Mir.seq (Mir.assign i value) rest) = assign terms i value ++ emit rest
+    emit (Mir.seq (Mir.return x) Mir.skip) = ";return" ++ operand x
+    emit _ = ";unsupported-statement"
 
 abbrev encode : Items → Mir.Function → String
 encode items f = elim f.generics.parameter_count [
@@ -190,25 +236,39 @@ abbrev methods : List (ℕ × List ℕ) → String
 methods [] = ""
 methods ((id, ts) ∷ rest) = " " ++ num id ++ indices ts ++ methods rest
 
+abbrev variants : List (List Mir.Ty) → String
+variants [] = ""
+variants (fields ∷ rest) = "/" ++ args fields ++ variants rest
+
+abbrev orders : List (List ℕ) → String
+orders [] = ""
+orders (xs ∷ rest) = " o" ++ indices xs ++ orders rest
+
+abbrev representation : Mir.Repr → String
+representation r =
+    let tag : String = elim r.tag [
+      | some t ↦ ty (Mir.int t) ++ indices (map (to_bits t) r.discriminants)
+      | none ↦ elim r.discriminants [ [] ↦ "auto" | _ ↦ "unsupported" ]
+    ] in num r.align ++ " " ++ tag ++ orders r.orders
+
 abbrev pub definitions : Items → List Definition → String
 definitions _ [] = ""
 definitions items (of_impl id impl ∷ rest) =
     "|impl " ++ num id ++ " " ++ num impl.trait ++ " " ++ num impl.generics.parameter_count
         ++ terms_of impl.generics.terms ++ "/" ++ indices impl.parts ++ "/" ++ methods impl.methods
         ++ definitions items rest
-definitions items (of_type id record {
-    generics = gs; variants = [ fields ]; hides_niche = false;
-    repr = record { orders = []; discriminants = []; tag = none; align = suc zero; valid = none }
-  } ∷ rest) =
-    "|type " ++ num id ++ " " ++ num gs.parameter_count
-        ++ terms_of gs.terms ++ "/" ++ args fields ++ definitions items rest
-definitions _ (of_type _ _ ∷ _) = "|unsupported aggregate representation"
+definitions items (of_type id t ∷ rest) =
+    "|type " ++ num id ++ " " ++ num t.generics.parameter_count
+        ++ terms_of t.generics.terms ++ "/" ++ representation t.repr
+        ++ elim t.repr.valid [ none ↦ "" | _ ↦ " restricted" ]
+        ++ variants t.variants ++ definitions items rest
 definitions items (of_code id f ∷ rest) =
-    "|fn " ++ num id ++ " " ++ symbol (item items id).name ++ " " ++ ty f.result
+    "|fn " ++ num id ++ " " ++ function_name items id ++ " " ++ ty f.result
       ++ " " ++ num f.generics.parameter_count ++ terms_of f.generics.terms
       ++ "/" ++ args f.parameters ++ "/" ++ args f.variables
       ++ emit items f.generics.terms f.body ++ definitions items rest
-definitions _ _ = "|unsupported definition"
+definitions items (of_static st ∷ rest) = "|static " ++ num st.id ++ definitions items rest
+definitions items (of_thread_local id _ ∷ rest) = "|thread " ++ num id ++ definitions items rest
 
 abbrev compile : (Items → List Definition → String) → Compiled → Text → String
 compile export earlier source =

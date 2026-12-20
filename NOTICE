@@ -46,3 +46,21 @@ Copyright 2026 Anthropic PBC (Apache-2.0).
 compiler/facade.py adapts compiler/backend/abi/ffi/foreign/src/shims.rt
 and uses compiler/antt/src/facade.rt from the same Rattle revision.
 Copyright 2026 Anthropic PBC (Apache-2.0).
+
+compiler/specialize.py implements a subset of the layout rules in
+rattle/logic/semantics/language/src/Layout/Rules.antt for Darwin.
+Copyright (c) The Rust Project Contributors. Modified by Anthropic, 2026-12-14.
+Used under Apache-2.0. The upstream Rust notices are in rattle/third_party/rust.
+
+Upstream notice (paths relative to the Rattle source tree at
+https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)
+
+Rattle
+Copyright 2026 Anthropic PBC
+
+This product includes software developed at Anthropic PBC.
+
+Third-party notices are in rattle/NOTICE, antt/NOTICE.md, antt/mathlib/NOTICE.md,
+x86-model/x86/NOTICE (Intel XED, Lean 4, Cephes), x86-model/x86-user/NOTICE (Linux) and
+x86-model/x86-run/NOTICE (SplitMix64), and in the files that those name. Code that is ported from
+other projects lies in the folders named third_party, with its licenses.

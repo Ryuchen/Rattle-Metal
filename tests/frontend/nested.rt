@@ -31,3 +31,26 @@ pub struct Entry { pub key: usize, pub point: Point<u32> }
 pub fn make_entry(key: usize, p: Point<u32>) -> Entry { Entry { key: key, point: p } }
 
 pub fn entry_value(entry: Entry) -> usize { entry.key + (entry.point.col as usize) }
+
+#[repr(u8)]
+pub enum Choice { Empty = 3, Value(u32) = 19, Wide(usize) = 201 }
+pub fn choose(n: u32, full: bool) -> Choice {
+    if full { Choice::Value(n) } else { Choice::Empty }
+}
+pub fn read(c: Choice, fallback: usize) -> usize {
+    match c { Choice::Empty => fallback, Choice::Value(n) => n as usize, Choice::Wide(n) => n }
+}
+
+#[repr(align(16))]
+pub struct Aligned { pub lo: u32, pub hi: u32 }
+pub fn sum(value: Aligned) -> u32 { value.lo + value.hi }
+
+pub enum MaybeFlag { Absent, Present(bool) }
+pub fn maybe_flag(value: bool, present: bool) -> MaybeFlag {
+    if present { MaybeFlag::Present(value) } else { MaybeFlag::Absent }
+}
+pub fn flag_or(value: MaybeFlag, fallback: bool) -> bool {
+    match value { MaybeFlag::Present(flag) => flag, MaybeFlag::Absent => fallback }
+}
+
+pub fn widen_signed(n: i8) -> i64 { n as i64 }

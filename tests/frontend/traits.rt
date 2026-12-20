@@ -27,3 +27,16 @@ impl Read for u32 {
 }
 fn project<T: Read>(value: T) -> T::Item { value.read() }
 pub fn to_size(value: u32) -> usize { project(value) }
+
+fn increment(n: u32) -> u32 { n + 1 }
+fn double(n: u32) -> u32 { n * 2 }
+fn run<T>(f: fn(T) -> T, n: T) -> T { f(n) }
+pub fn call(n: u32, which: bool) -> u32 {
+    let f: fn(u32) -> u32 = if which { increment } else { double };
+    run(f, n)
+}
+
+pub enum Callback { Present(fn(u32) -> u32), Absent }
+pub fn invoke_or(cb: Callback, n: u32) -> u32 {
+    match cb { Callback::Present(f) => f(n), Callback::Absent => n }
+}

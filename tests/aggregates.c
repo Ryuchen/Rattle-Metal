@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 typedef struct { uint32_t row, col; } Point;
@@ -22,7 +23,28 @@ extern Span rattle_to_span(Point, uintptr_t);
 extern uint32_t rattle_round_trip(uint32_t, uint32_t, uintptr_t);
 extern uint32_t rattle_score_wrapped(uint32_t);
 
+typedef union {
+    struct { uint8_t tag; uint32_t value; } small;
+    struct { uint8_t tag; uintptr_t value; } wide;
+} Choice;
+typedef struct { _Alignas(16) uint32_t lo; uint32_t hi; } Aligned;
+_Static_assert(sizeof(Choice) == 16 && offsetof(Choice, wide.value) == 8 && offsetof(Choice, small.value) == 4, "C union placement");
+extern uintptr_t rattle_read(Choice, uintptr_t);
+extern Choice rattle_choose(uint32_t, bool);
+extern uint32_t rattle_sum(Aligned);
+extern uint32_t rattle_call(uint32_t, bool);
+
+extern uint8_t rattle_maybe_flag(bool, bool);
+extern bool rattle_flag_or(uint8_t, bool);
+
+extern int64_t rattle_widen_signed(int8_t);
+extern uint32_t rattle_invoke_or(uint32_t (*callback)(uint32_t), uint32_t);
+static uint32_t add_two(uint32_t n) { return n + 2; }
+
 int main(void) {
+    assert(rattle_widen_signed(-128) == -128);
+    assert(rattle_invoke_or(NULL, 19) == 19);
+    assert(rattle_invoke_or(add_two, 19) == 21);
     Span span = {3, {11, 31}, UINTPTR_MAX};
     assert(rattle_select(11, 31, 9) == 11);
     assert(rattle_select(11, 31, 10) == 31);
@@ -44,5 +66,19 @@ int main(void) {
     assert(rattle_round_trip(11, 31, 10) == 31);
     assert(rattle_round_trip(11, 31, 9) == 11);
     assert(rattle_score_wrapped(41) == 42);
-    puts("PASS nested Darwin arguments and returns, field writes and trait dispatch");
+    Choice small = rattle_choose(31, true);
+    Choice none = rattle_choose(31, false);
+    Choice wide = {.wide = {201, UINTPTR_MAX}};
+    assert(small.small.tag == 19 && small.small.value == 31);
+    assert(none.small.tag == 3 && rattle_read(none, 42) == 42);
+    assert(rattle_read(small, 42) == 31);
+    assert(rattle_read(wide, 42) == UINTPTR_MAX);
+    assert(rattle_sum((Aligned){11, 31}) == 42);
+    assert(rattle_call(10, true) == 11 && rattle_call(10, false) == 20);
+    assert(rattle_maybe_flag(false, true) == 0);
+    assert(rattle_maybe_flag(true, true) == 1);
+    assert(rattle_maybe_flag(true, false) == 2);
+    assert(!rattle_flag_or(0, true) && rattle_flag_or(1, false));
+    assert(!rattle_flag_or(2, false) && rattle_flag_or(2, true));
+    puts("PASS Darwin aggregates, enum tags, alignment and generic callbacks");
 }

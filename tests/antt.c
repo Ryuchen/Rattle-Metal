@@ -1,3 +1,6 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// List prelude adapted from Rattle compiler/antt-facade/tests/libraries.rs.
 #include "antt.h"
 #include "facade.h"
 #include <assert.h>
@@ -77,6 +80,7 @@ int main(int argc, char **argv) {
         "pub data Option (A : Type 0) : Type 0 where\n"
         "  none : Option A\n"
         "  some : A → Option A\n";
+    assert(rattle_facade_records_length(TEXT("{}\n{}\nbody")) == 6);
     check_interface(argv[1], prelude);
     uint8_t bytes[] = {9, 9};
     const char *expr = "some (more (suc 126) (more 3 end))";

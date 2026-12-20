@@ -7,7 +7,16 @@ from pathlib import Path
 from group import externs
 from packed import decode
 from scalar import ROOT, lower
-from specialize import MAX_SLOTS, SCALARS, WIDTH, Function, Impl, Struct, specialize
+from specialize import (
+    MAX_SLOTS,
+    SCALARS,
+    WIDTH,
+    Aggregate,
+    Function,
+    Impl,
+    at,
+    specialize,
+)
 
 COMPARE = {"lt": "lo", "le": "ls", "gt": "hi", "ge": "hs", "eq": "eq", "ne": "ne"}
 LOGIC = {"and": "and", "or": "orr", "xor": "eor"}
@@ -19,7 +28,7 @@ RUNTIME = {
 }
 
 
-def reference(ir: str) -> list[Function]:
+def declarations(ir: str):
     def symbol(value):
         return "".join(chr(int(n)) for n in value[1:].split("_"))
 
@@ -46,8 +55,21 @@ def reference(ir: str) -> list[Function]:
             continue
         if kind == "type":
             arity, *terms = args
-            structs[ident] = Struct(
-                int(arity), tuple(terms), tuple(sections[0].split())
+            metadata, *variants = sections
+            alignment, tag, *orders = metadata.split()
+            if orders and orders[-1] == "restricted":
+                tag = orders.pop()
+            if any(not order.startswith("o") for order in orders):
+                raise ValueError("unsupported aggregate constraints")
+            base, *numbers = tag.split("_")
+            structs[ident] = Aggregate(
+                int(arity),
+                tuple(terms),
+                tuple(tuple(row.split()) for row in variants),
+                int(alignment),
+                base,
+                tuple(map(int, numbers)),
+                tuple(tuple(map(int, order.split("_")[1:])) for order in orders),
             )
             continue
         if kind != "fn":
@@ -71,7 +93,11 @@ def reference(ir: str) -> list[Function]:
             int(arity),
             tuple(terms),
         )
-    return specialize(functions, structs, impls)
+    return functions, structs, impls
+
+
+def reference(ir: str) -> list[Function]:
+    return specialize(*declarations(ir))
 
 
 def assembly(fn: Function, signatures: dict) -> str:
@@ -99,7 +125,11 @@ def assembly(fn: Function, signatures: dict) -> str:
         return f"[sp, #{8 * index}]"
 
     def register(kind, reg):
-        return ("x" if kind == "usize" else "w") + str(reg)
+        return ("x" if WIDTH[kind] == 64 else "w") + str(reg)
+
+    def extend_argument(kind, reg):
+        if kind in ("i8", "i16"):
+            emit(("sxtb" if kind == "i8" else "sxth") + f" w{reg}, w{reg}")
 
     def check_local(dst, kind):
         if int(dst) >= len(fn.locals) or fn.locals[int(dst)] != kind:
@@ -115,6 +145,8 @@ def assembly(fn: Function, signatures: dict) -> str:
 
     def put(dst, kind, reg=9):
         check_local(dst, kind)
+        if kind in ("i8", "i16"):
+            emit(f"ubfx w{reg}, w{reg}, #0, #{WIDTH[kind]}")
         key = "v" + dst
         define(key)
         if types.setdefault(key, kind) != kind:
@@ -187,25 +219,48 @@ def assembly(fn: Function, signatures: dict) -> str:
         elif outgoing:
             for reg in range(position, position + words):
                 emit(f"mov x{reg}, #0")
-        for local, (offset, ty) in zip(fields, shape.leaves):
+        for leaf, (local, (offset, ty)) in enumerate(zip(fields, shape.leaves)):
+            guards = shape.guards.get(leaf, ()) if outgoing else ()
+            skip = f"L_{fn.name}_skip_{len(lines)}"
+            for tag, value in guards:
+                kind = get("v" + fields[tag], 9)
+                get(f"{kind}_{value}", 10)
+                emit("cmp x9, x10")
+                emit("b.ne " + skip)
+            logical = ty
+            if leaf in shape.niches:
+                empty, sentinel, ty = shape.niches[leaf]
             if outgoing:
-                get("v" + local, 9, ty)
+                get("v" + local, 9, logical)
+                if leaf in shape.niches:
+                    emit(f"cmp w9, #{empty}")
+                    emit("b.ne " + skip)
+                    emit(f"mov x9, #{sentinel}")
             if indirect:
                 instruction = "str" if outgoing else "ldr"
                 if WIDTH[ty] <= 8:
                     instruction += "b"
+                elif WIDTH[ty] == 16:
+                    instruction += "h"
                 emit(f"{instruction} {register(ty, 9)}, [x{position}, #{offset}]")
             else:
                 word = position + offset // 8
                 operation = f"bfi x{word}, x9" if outgoing else f"ubfx x9, x{word}"
                 emit(f"{operation}, #{8 * (offset % 8)}, #{WIDTH[ty]}")
+            if outgoing and (guards or leaf in shape.niches):
+                lines.append(skip + ":")
             if not outgoing:
-                put(local, ty)
+                if leaf in shape.niches:
+                    emit(f"cmp x9, #{sentinel}")
+                    emit("cset w9, " + ("eq" if empty else "ne"))
+                put(local, logical)
         return position + words
 
     def buffer_address(reg, size):
         key = ("buffer", reg, size)
         if key not in slots:
+            if len(slots) % 2:
+                slot(("padding", key))
             for word in range((size + 7) // 8):
                 slot(key if word == 0 else (key, word))
         emit(f"add x{reg}, sp, #{slots[key] * 8}")
@@ -221,6 +276,7 @@ def assembly(fn: Function, signatures: dict) -> str:
                     put(str(i), kind, position)
                 else:
                     get(value, position, kind)
+                    extend_argument(kind, position)
                 position += 1
             else:
                 if not value.startswith("v"):
@@ -252,6 +308,18 @@ def assembly(fn: Function, signatures: dict) -> str:
         elif op == "unless":
             get(args[0], 9, "bool")
             emit("cbz w9, " + jump(0, True))
+        elif op == "case":
+            kind = get(args[0], 9)
+            if kind not in SCALARS - {"ptr"}:
+                raise ValueError("invalid switch operand")
+            branches.append(label)
+            branch(label + "_else", True)
+            for key in args[1].split("_")[1:]:
+                get(kind + "_" + key, 10)
+                emit("cmp x9, x10")
+                emit("b.eq " + label + "_arm")
+            emit("b " + label + "_else")
+            lines.append(label + "_arm:")
         elif op == "if":
             get(args[0], 9, "bool")
             branches.append(label)
@@ -299,12 +367,107 @@ def assembly(fn: Function, signatures: dict) -> str:
                 put(dst, kind)
         elif op == "set":
             put(args[0], get(args[1], 9))
-        elif op == "widen":
-            get(args[1], 9, "u32")
-            put(args[0], "usize")
-        elif op == "flag":
-            get(args[1], 9, "bool")
-            put(args[0], "u32")
+        elif op in ("cast", "truncate", "widen", "byte", "flag"):
+            if op in ("cast", "truncate"):
+                dst, source, target, operand = args
+            else:
+                dst, operand = args
+                source, target = {
+                    "widen": ("u32", "usize"),
+                    "byte": ("u32", "u8"),
+                    "flag": ("bool", "u32"),
+                }[op]
+            if source not in SCALARS - {"ptr"} or target not in SCALARS - {
+                "bool",
+                "ptr",
+            }:
+                raise ValueError(f"unsupported conversion {source} to {target}")
+            get(operand, 9, source)
+            signed = source.startswith("i")
+            if signed and WIDTH[source] < 64:
+                emit(f"sbfx x9, x9, #0, #{WIDTH[source]}")
+            if op != "truncate":
+                if signed != target.startswith("i"):
+                    emit("tbnz x9, #63, " + trap)
+                if WIDTH[target] < WIDTH[source] or (
+                    not signed and target.startswith("i")
+                ):
+                    operation = "sbfx" if target.startswith("i") else "ubfx"
+                    emit(f"{operation} x10, x9, #0, #{WIDTH[target]}")
+                    emit("cmp x10, x9")
+                    emit("b.ne " + trap)
+            if WIDTH[target] < 32:
+                emit(f"ubfx w9, w9, #0, #{WIDTH[target]}")
+            put(dst, target)
+        elif op == "decode_tag":
+            dst, value, *tags = args
+            kind = get(value, 10)
+            for i, tag in enumerate(tags):
+                get(kind + "_" + tag, 11)
+                emit("cmp x10, x11")
+                get(f"u32_{i}", 9)
+                emit("b.eq " + label)
+            emit("b " + trap)
+            lines.append(label + ":")
+            put(dst, "u32")
+        elif op == "code":
+            dst, name = args
+            if name not in signatures:
+                raise ValueError("missing function pointer target")
+            emit(f"adrp x9, _rattle_{name}@PAGE")
+            emit(f"add x9, x9, _rattle_{name}@PAGEOFF")
+            put(dst, "ptr")
+        elif op == "if_table":
+            pointer, index = args
+            get(pointer, 9, "ptr")
+            table = f"L_{fn.name}_table_{index}"
+            emit(f"adrp x10, {table}@PAGE")
+            emit(f"add x10, x10, {table}@PAGEOFF")
+            emit("cmp x9, x10")
+            branches.append(label)
+            branch(label + "_else", True)
+            emit("b.ne " + label + "_else")
+        elif op == "vtable":
+            dst, index, trait, *entries = args
+            label = f"L_{fn.name}_table_{index}"
+            emit(".section __DATA_CONST,__const")
+            emit(".p2align 3")
+            lines.append(label + ":")
+            emit(f".quad {int(trait)}, {len(entries)}")
+            for entry in entries:
+                if entry not in signatures:
+                    raise ValueError("missing table entry")
+                emit(".quad _rattle_" + entry)
+            emit(".text")
+            emit(f"adrp x9, {label}@PAGE")
+            emit(f"add x9, x9, {label}@PAGEOFF")
+            put(dst, "ptr")
+        elif op in ("indirect", "dispatch"):
+            dst, pointer, *operands = args
+            get(pointer, 16, "ptr")
+            if op == "dispatch":
+                trait, index, *operands = operands
+                if not index.isdecimal() or int(index) > 4093:
+                    raise ValueError("unsupported dynamic method index or parameters")
+                emit("ldp x9, x10, [x16]")
+                get("usize_" + trait, 11)
+                emit("cmp x9, x11")
+                emit("b.ne " + trap)
+                emit(f"cmp x10, #{index}")
+                emit("b.ls " + trap)
+                emit(f"ldr x16, [x16, #{16 + 8 * int(index)}]")
+            for i, value in enumerate(operands):
+                if i >= 8:
+                    raise ValueError("invalid indirect arity")
+                kind = get(value, i)
+                if kind not in SCALARS:
+                    raise ValueError("invalid indirect argument")
+                extend_argument(kind, i)
+            result = at(fn.locals, dst)
+            if result not in SCALARS | {"unit"}:
+                raise ValueError("unsupported indirect result")
+            emit("blr x16")
+            put(dst, result, 0)
         elif op == "invoke":
             dst, name, *operands = args
             if name not in signatures:
@@ -329,6 +492,7 @@ def assembly(fn: Function, signatures: dict) -> str:
         elif op == "return":
             if fn.result in SCALARS | {"unit"}:
                 get(args[0], 0, fn.result)
+                extend_argument(fn.result, 0)
             else:
                 if not args[0].startswith("v"):
                     raise ValueError("expected aggregate return")
