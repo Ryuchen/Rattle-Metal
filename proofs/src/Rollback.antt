@@ -15,3 +15,20 @@ pub accepted_only : (keep i : ℕ)
     → (i + keep * 2048 < 6144 + keep * 2048)
       × (6144 ≤ i + keep * 2048 → i + keep * 2048 - 6144 < keep * 2048)
 accepted_only keep i width valid = (omega, λ h. omega)
+
+-- The first input is already confirmed. Only the remaining positions are drafts.
+pub draft_accounting : (width keep : ℕ)
+    → 0 < keep
+    → keep ≤ width
+    → ((keep - 1) + (width - keep) ≤ width - 1)
+      × (width - 1 ≤ (keep - 1) + (width - keep))
+      × (keep - 1 ≤ width - 1)
+draft_accounting width keep nonempty valid = (omega, omega, omega)
+
+-- The PLE buffer starts with nine earlier rows, followed by the verification window.
+pub ple_history : (width keep row : ℕ)
+    → keep ≤ width
+    → row < 9
+    → (keep + row < 9 + width)
+      × (9 ≤ keep + row → (keep + row - 9 < keep) × (keep + row - 9 < width))
+ple_history width keep row valid in_history = (omega, λ h. (omega, omega))

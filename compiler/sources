@@ -1,0 +1,16 @@
+rattle/antt
+rattle/compiler/backend/x86/assembler/specs
+rattle/compiler/base/specs
+rattle/compiler/body/specs
+rattle/compiler/lemmas
+rattle/compiler/syntax/specs
+rattle/library/core/specs/Text
+rattle/logic/semantics
+rattle/logic/guarantees/typecheck
+rattle/logic/triples/src
+rattle/reference
+rattle/third_party/lean4/logic/semantics
+rattle/third_party/minirust/logic/semantics
+rattle/third_party/rust/compiler/syntax/specs
+rattle/third_party/rust/logic/semantics
+rattle/third_party/rust/reference

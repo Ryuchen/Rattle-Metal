@@ -1,0 +1,8 @@
+{
+  "name": "Scalar",
+  "mounts": {
+    "RattleLanguage": "../.local/rattle/rattle/logic/semantics/language",
+    "RattleReference": "../.local/rattle/rattle/reference"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

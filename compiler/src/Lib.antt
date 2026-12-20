@@ -1,0 +1,115 @@
+from Prim.Native.String use ◌++◌
+use RattleLanguage.Syntax as Mir
+from RattleReference.Encoding.BuiltIn use of_code
+from RattleReference.Names.Crates use Crate
+from RattleReference.Prelude use
+    List, String, Text, [], accepted, digits_of, get_or, refused, text, zero, ℕ, ◌-◌, ◌>>=◌, ◌∷◌
+from RattleReference.Prelude.Failures use Failure
+from RattleReference.Program.Crates use compile_crate
+from RattleReference.Program.Linking use no_crates
+
+abbrev decimal : Text → String
+decimal [] = ""
+decimal (c ∷ cs) =
+    get_or [ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" ] (c - 48) "?" ++ decimal cs
+
+abbrev num : ℕ → String
+num n = decimal (digits_of n)
+
+abbrev ty : Mir.Ty → String
+ty (Mir.int Mir.u32) = "u32"
+ty (Mir.int Mir.u8) = "u8"
+ty Mir.usize = "usize"
+ty Mir.unit = "unit"
+ty Mir.non_null = "ptr"
+ty (Mir.generic n) = "g" ++ num n
+ty _ = "unsupported"
+
+abbrev args : List Mir.Ty → String
+args [] = ""
+args (first ∷ rest) = " " ++ ty first ++ args rest
+
+abbrev operand : Mir.Operand → String
+operand (Mir.copy i) = " v" ++ num i
+operand (Mir.constant t n) = " " ++ ty t ++ "_" ++ num n
+
+mod _ (terms : List Mir.Term) where
+  abbrev array_length : ℕ → String
+  array_length index =
+      let at_term = λ (i : ℕ). get_or terms i (Mir.type_term Mir.unit) in
+      elim (at_term index) [
+        | Mir.array_term elem size ↦ elim (at_term elem) [
+          | Mir.type_term (Mir.int Mir.u32) ↦ elim (at_term size) [
+            | Mir.const_term n ↦ num n
+            | _ ↦ "unsupported-array"
+          ]
+          | _ ↦ "unsupported-array"
+        ]
+        | _ ↦ "unsupported-array"
+      ]
+
+  abbrev assign : ℕ → Mir.Rvalue → String
+  assign i (Mir.address_of (Mir.element_of (Mir.deref p (Mir.generic t)) index)) =
+      ";element " ++ num i ++ operand p ++ operand index ++ " " ++ array_length t
+  assign i (Mir.address_of (Mir.deref p (Mir.int Mir.u32))) = ";address " ++ num i ++ operand p
+  assign i (Mir.binary (Mir.add Mir.strict) Mir.usize x y) =
+      ";advance " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary Mir.lt Mir.usize x y) = ";lt " ++ num i ++ operand x ++ operand y
+  assign i (Mir.operand x) = ";set " ++ num i ++ operand x
+  assign i (Mir.load (Mir.deref (Mir.copy p) t)) = ";load " ++ num i ++ " " ++ num p ++ " " ++ ty t
+  assign i (Mir.binary (Mir.mul Mir.strict) (Mir.int Mir.u32) x y) =
+      ";mul32 " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary (Mir.add Mir.strict) (Mir.int Mir.u32) x y) =
+      ";add32 " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary (Mir.div Mir.strict) (Mir.int Mir.u32) x y) =
+      ";div32 " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary Mir.lt (Mir.int Mir.u32) x y) = ";lt " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary Mir.ge (Mir.int Mir.u32) x y) = ";ge " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary Mir.eq (Mir.int Mir.u32) x y) = ";eq " ++ num i ++ operand x ++ operand y
+  assign _ _ = ";unsupported-rvalue"
+
+  abbrev emit : Mir.Body → String
+  emit Mir.skip = ""
+  emit (Mir.seq (Mir.block inner) rest) = ";block" ++ emit inner ++ ";end" ++ emit rest
+  emit (Mir.seq (Mir.cond x Mir.skip (Mir.seq (Mir.exit zero) Mir.skip)) rest) =
+      ";unless" ++ operand x ++ emit rest
+  emit (Mir.seq (Mir.loop inner) rest) = ";loop" ++ emit inner ++ ";repeat" ++ emit rest
+  emit (Mir.seq (Mir.exit depth) _) = ";exit " ++ num depth
+  emit (Mir.seq Mir.unreachable _) = ";unreachable"
+  emit (Mir.seq (Mir.call i (Mir.function fn []) [ x, y, z ]) rest) =
+      ";call " ++ num i ++ " " ++ num fn ++ operand x ++ operand y ++ operand z ++ emit rest
+  emit (Mir.seq (Mir.with_storage p t inner) rest) =
+      ";alloc " ++ num p ++ " " ++ ty t ++ emit inner ++ ";free " ++ num p ++ emit rest
+  emit (Mir.seq (Mir.store (Mir.deref (Mir.copy p) t) x) rest) =
+      ";store " ++ num p ++ " " ++ ty t ++ operand x ++ emit rest
+  emit (Mir.seq (Mir.assign i value) rest) = assign i value ++ emit rest
+  emit (Mir.seq (Mir.return x) Mir.skip) = ";return" ++ operand x
+  emit _ = ";unsupported-statement"
+
+abbrev encode : Mir.Function → String
+encode f = elim f.generics.parameter_count [
+  | zero ↦ ty f.result ++ args f.parameters ++ emit f.generics.terms f.body
+  | _ ↦ "unsupported generics"
+]
+
+abbrev pub lower : Text → String
+lower source =
+    let start =
+      no_crates (record { max_type_depth = 128 })
+        (record { search_depth = 128; max_macro_depth = 128 }) in
+    let core : Crate = record {
+      name = text "core";
+      dependencies = [];
+      files = [ ([], text "#[lang = \"copy\"] pub trait Copy {}") ];
+    } in
+    let input : Crate = record { name = text "app"; dependencies = []; files = [ ([], source) ] } in
+    elim ((compile_crate start core >>= λ next. compile_crate next input) tt) [
+      | accepted (c, _) ↦ elim c.definitions [
+        | [ of_code _ f ] ↦ "scalar-v3 " ++ encode f
+        | [ of_code id f, of_code _ scan ] ↦
+            "scalar-v3 " ++ encode f ++ "|scan " ++ num id ++ " " ++ encode scan
+        | _ ↦ "expected a scalar function with an optional scan"
+      ]
+      | refused (Failure.invalid why) ↦ "invalid " ++ why
+      | refused _ ↦ "front end refused input"
+    ]

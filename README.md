@@ -1,19 +1,25 @@
 # Rattle-Metal
 
-在 Apple Silicon 上开发和验证 Metal 算子。用 Rattle 的 [AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt) 检查手写的整数性质，再把同一组输入交给 CPU 参考实现和真实 GPU，逐元素比较结果。
+在 Apple Silicon 上开发和验证 Metal 算子。用 Rattle 的 [AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt) 检查手写的整数性质和受限的 `.rt` 后置条件。QSA 的可见性判断和候选块扫描从同一份源码生成，在 ARM64 和真实 GPU 上逐元素对照。
 
 [实施路线](ROADMAP.md)涵盖原生编译器移植、算子生成、Gabbro 状态与模型迁移，以及各阶段的验收条件。
 
 ## 在这台 M1 Max 上运行
 
-在项目根目录执行 `make check`。本机已备好 ARM64 版 AnTT 和上游示例，可以离线运行，无需 Gabbro、模型权重或 Python 环境。
+在项目根目录执行 `make check`。本机已备好 ARM64 版 AnTT 和上游示例，可以离线运行，无需 Gabbro 或模型权重。第二阶段的构建驱动和性能记录检查使用 Python 3.9+ 标准库，推理服务不依赖 Python。第一阶段的旧工作目录先运行一次 `make setup` 补齐参考前端依赖。
 
 | 命令 | 检查内容 |
 | --- | --- |
-| `make proofs` | 检查 [proofs/src](proofs/src) 中的 19 条性质和 3 个辅助定义 |
-| `make negative` | 把 QSA 的 `lane < 4` 放宽为 `lane ≤ 4`，要求检查器给出 `lane = 4` 的反例。记录在 `.build/negative.log` |
+| `make proofs` | 检查 [proofs/src](proofs/src) 中的 21 条性质和 3 个辅助定义 |
+| `make negative` | 历史反例实验，独立于默认构建和迁移检查 |
 | `make metal` | 编译 [测试程序](tests/check.mm)，运行时编译 [Metal 内核](metal/operators.metal) 并对照 CPU 结果 |
-| `make examples` | 检查上游 OmegaExamples 的 63 个声明 |
+| `make examples` | 上游 OmegaExamples 的 63 个声明，独立于默认检查 |
+| `make frontend` | 检查参考前端，编译并执行只扫描前两个候选块的 ARM64 样例 |
+| `make scalar` | 从 QSA 列索引函数生成 C++ 和 Metal 共用的函数，在 ARM64 和 GPU 上对照 |
+| `make mask` | 生成并检查完整 QSA 掩码，对照手写 CPU、生成 CPU、原版 Metal 和生成 Metal |
+| `make offline` | 使用 Xcode Metal Toolchain 编译并运行列索引和掩码的离线库，独立于 `make check` |
+| `make model MODEL=/path/to/model` | 需要已构建的同级 Gabbro 和 Qwen4 权重，在临时测试构建中跑两个会话，独立于 `make check` |
+| `make profiles` | 验证解码记录统计，拒绝缺步或 token 不一致的记录 |
 
 首轮实验保存在本机的 `.local/first-run/`，包括 QSA 正反例、Metal 源码、可执行文件和日志。可运行 `.local/first-run/mask` 和 `.local/antt check --no-cache .local/first-run/qsa/src` 复查。原始记录和本地工具不进入 Git。
 
@@ -21,7 +27,7 @@
 
 | 算子 | AnTT 检查的性质 | M1 Max 实测 |
 | --- | --- | --- |
-| QSA 因果掩码 | 合法整块与尾部写入不越界，两个区域不重叠 | 36 组，覆盖 2048 切换点、四种尾长和最大行长 262144 |
+| QSA 因果掩码 | 合法整块与尾部写入不越界，两个区域不重叠 | 52 组，覆盖 2048 切换点、四种尾长和最大行长 262144 |
 | Argmax | 整数排名下高分优先，同分取小 ID，最大值归约可重组 | 4 行各 248320 个候选，含组内、跨组同分 |
 | MoE Top-8 | 按概率位模式排序，同分优先选大 ID，键非零且能放入 32 位 | 256 选 8，核对输出顺序、专家 ID 和 FP16 权重 |
 | KV 缓存 | 追加区间、单头行索引和行宽 136、256 的空间上界 | 两个头，扩容复制和原地覆盖，核对旧缓存 |
@@ -31,6 +37,45 @@
 内核是 [Gabbro 54bd9567](https://github.com/Ryuchen/Gabbro/tree/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22/src/gabbro/cpp) 的独立快照，来源见 [NOTICE](NOTICE)。修改算子时，先在 `tests/check.mm` 加能区分对错的输入，更新对应的 `.antt` 性质，再改 `metal/operators.metal` 并运行 `make check`。两个仓库不会自动同步。
 
 使用 AnTT 快速检查器和原生自然数扩展。性质只约束手写公式，检查器没有从 Metal 自动提取语义。GPU 用例只覆盖选定输入，不能证明所有浮点结果、线程同步或整模型回滚都正确。本阶段没有移植 Rattle 的 `.rt` 编译器或 `--kernel proved`，也不生成 Metal 代码。
+
+## 第二阶段实验
+
+[AnTT 导出器](compiler/src/Lib.antt)直接匹配上游参考前端给出的 MIR 对象，将函数和指令编码为 `scalar-v3`。每段以分号分隔。首段依次给出版本、返回类型、参数类型，其余各段记录操作和操作数。`block` 和 `end` 限定作用域，`unless` 在条件为假时退出当前块，`exit N` 从内向外退出第 N 层块，从零计数。`vN` 表示局部变量，`u32_N` 表示无符号常量。可选的 `|scan` 段携带被调用函数的编号、扫描函数签名和指令。`element` 的长度来自 MIR 类型表，`loop` 和 `repeat` 界定循环体。驱动只读取导出器返回的字符串，不解析 MIR 的调试打印。
+
+```sh
+python3 compiler/scalar.py --ir tests/frontend/mask.rt
+python3 compiler/scalar.py --check tests/frontend/mask.rt
+make scalar mask
+make offline
+```
+
+**列索引**　[乘加样例](tests/frontend/qsa.rt)通过 `--emit-unchecked` 生成共享函数。溢出时返回无效状态，测试用独立的 64 位计算核对 65,536 个块的四个位置和四个边界样例。这条路径不检查后置条件。
+
+**掩码**　[mask.rt](tests/frontend/mask.rt) 包含两个函数。
+
+- `visible` 判断单个候选块是否让当前列可见。驱动核对源码和 MIR 的签名，将 6 条后置条件和 5 条执行路径交给 AnTT，共 30 个证明目标。
+- `any_block` 遍历 `&[u32; 512]`，调用 `visible`，命中时提前返回。最小 core 声明了 `Copy`，使前端能按值读取整数元素。驱动从 MIR 还原命中、递增和耗尽三条路径，检查索引从零开始、步长为一、常量上界不超过数组长度，然后生成 CPU 和 Metal 共用的循环。`make frontend` 另用上界 2 编译同一函数，检查第二个候选生效、第三个候选不参与。
+
+[宿主和线程入口](compiler/mask.in)负责校验 CPU 输入、定位行和分配输出列。每行一个 512 线程的线程组，每列只有一个写入者。CPU 入口先检查行数、跨度、容量和长行块索引的范围与唯一性。GPU 接口沿用 Gabbro 的参数顺序和有效输入假设。[对照测试](tests/mask.mm)覆盖原有 36 组和新增的 16 组多行输入。分别测试紧凑输出和每行多 13 字节的输出，核对前后保护区、非零输出偏移和填充内容。
+
+**真实模型**　先在同级 Gabbro 运行 `make build`。[测试脚本](tests/model.sh)复制头文件到临时目录，在 `native::Plan` 绑定流水线时识别 `block_mask` 使用的内核。两个独立会话先预填 2048 个 token，再输入 7 个 token 命中稠密掩码路径，最后续算一步。比较原版和生成版的调度次数、7 行隐藏状态和下一步全部 logits。未命中目标内核时测试失败。Gabbro 源码和服务二进制保持不变。
+
+**验证边界**　参考前端使用仅含 `Copy` 的 core，仍带有 x86-64 目标假设。契约检查仅支持无符号整数、比较、蕴含和正整数常量除法，最多 64 条路径。需要信任 MIR 导出、契约翻译、AnTT 原生扩展及平台编译器。循环目前只支持上述定长数组查找。`--check` 的证明目标只覆盖 `visible`。扫描、GPU 绑定与整张掩码靠结构检查和执行对照验收。上游正式编译器的借用检查、完整契约检查和 Darwin 自举仍待移植。
+
+### 采集 Gabbro 解码基线
+
+在 Gabbro 构建完成后，从 Rattle-Metal 根目录运行。将 `MODEL` 设为实际模型目录。固定模型、构建版本、机器和设置，逐轮串行运行。保留原始记录及环境信息，不把它们提交到仓库。
+
+```sh
+set -e
+out=$(mktemp -d "$PWD/.local/decode.XXXXXXXX")
+for i in 1 2 3; do
+    ../Gabbro/src/gabbro/profile-decode "${MODEL:?set MODEL}" 2048 32 > "$out/$i.tsv"
+done
+python3 tests/decode_profile.py --steps 32 "$out/"*.tsv > "$out/summary.json"
+```
+
+统计工具读取 Gabbro 的 `step` 记录，先对齐步号和 token，再按每轮测量时间之和计算吞吐。延迟以毫秒计，P95 取最接近的向上整数排名。内存为各步完成时的进程占用采样最大值。该工作负载跳过四步预热，不能代表首 token 延迟、MTP 或服务吞吐。
 
 ## 从新副本准备环境
 

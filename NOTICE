@@ -15,3 +15,7 @@ Copyright 2026 Anthropic PBC
 See .local/rattle/antt/LICENSE and .local/rattle/antt/NOTICE.md for its terms
 and third-party notices. Tool binaries and their sources are local build
 artifacts and are not distributed in this repository.
+
+The minimal core in compiler/src/Lib.antt uses the Copy marker declaration
+from anthropics/rattle, rattle/library/core/src/marker.rt (Apache-2.0).
+Copyright 2026 Anthropic PBC

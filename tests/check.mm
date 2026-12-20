@@ -1,4 +1,4 @@
-#import <Metal/Metal.h>
+#include "mask_cases.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,106 +10,6 @@
 
 using namespace std;
 using Half = _Float16;
-using Buffer = id<MTLBuffer>;
-
-struct GPU {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    id<MTLCommandQueue> queue = [device newCommandQueue];
-    id<MTLLibrary> library;
-
-    GPU() {
-        if (!queue) throw runtime_error("No Metal command queue");
-        NSError *error = nil;
-        NSString *source = [NSString stringWithContentsOfFile:@"metal/operators.metal"
-                                                    encoding:NSUTF8StringEncoding error:&error];
-        if (!source) throw runtime_error(error.localizedDescription.UTF8String);
-        library = [device newLibraryWithSource:source options:nil error:&error];
-        if (!library) throw runtime_error(error.localizedDescription.UTF8String);
-    }
-
-    Buffer output(size_t bytes) {
-        auto buf = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-        if (!buf) throw runtime_error("Metal allocation failed");
-        memset(buf.contents, 0x55, bytes);
-        return buf;
-    }
-
-    template<class T> Buffer input(const vector<T>& values) {
-        auto buf = [device newBufferWithBytes:values.data() length:values.size() * sizeof(T)
-                                     options:MTLResourceStorageModeShared];
-        if (!buf) throw runtime_error("Metal upload failed");
-        return buf;
-    }
-
-    Buffer scalar(unsigned value) {
-        auto buf = output(sizeof(value));
-        memcpy(buf.contents, &value, sizeof(value));
-        return buf;
-    }
-
-    void run(NSString *name, MTLSize groups, unsigned threads, initializer_list<Buffer> buffers,
-             initializer_list<unsigned> constants = {}) {
-        NSError *error = nil;
-        auto fn = [library newFunctionWithName:name];
-        if (!fn) throw runtime_error(string("Missing shader: ") + name.UTF8String);
-        auto pipeline = [device newComputePipelineStateWithFunction:fn error:&error];
-        if (!pipeline) throw runtime_error(error.localizedDescription.UTF8String);
-        if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < threads)
-            throw runtime_error(string("Unsupported thread layout: ") + name.UTF8String);
-        auto command = [queue commandBuffer];
-        auto encoder = [command computeCommandEncoder];
-        if (!encoder) throw runtime_error("Metal encoder unavailable");
-        [encoder setComputePipelineState:pipeline];
-        unsigned slot = 0;
-        for (auto buf : buffers) [encoder setBuffer:buf offset:0 atIndex:slot++];
-        for (auto value : constants) [encoder setBytes:&value length:sizeof(value) atIndex:slot++];
-        [encoder dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
-        [encoder endEncoding];
-        [command commit];
-        [command waitUntilCompleted];
-        if (command.status != MTLCommandBufferStatusCompleted)
-            throw runtime_error(command.error.localizedDescription.UTF8String);
-    }
-};
-
-template<class T>
-void compare(const string& name, Buffer output, const vector<T>& expected) {
-    if (output.length != expected.size() * sizeof(T)) throw runtime_error(name + " size mismatch");
-    auto got = static_cast<const T*>(output.contents);
-    for (size_t i = 0; i < expected.size(); ++i) {
-        if (memcmp(got + i, &expected[i], sizeof(T)))
-            throw runtime_error(name + " element " + to_string(i) + " expected " +
-                                to_string(double(expected[i])) + ", got " + to_string(double(got[i])));
-    }
-}
-
-void check_mask(GPU& gpu) {
-    unsigned calls = 0, checked = 0;
-    for (unsigned start : {2045, 2047, 2048, 2051, 4095, 8191, 16384, 65536, 262140}) {
-        for (unsigned n = 1; n <= 4; ++n) {
-            unsigned stride = start + n;
-            vector<unsigned> blocks(n * 512);
-            vector<uint8_t> expected(n * stride);
-            for (unsigned i = 0; i < n; ++i) {
-                unsigned limit = start + i + 1, full = limit / 4;
-                vector<uint8_t> selected(full + 1);
-                for (unsigned j = 0; j < 512; ++j) {
-                    unsigned block = (j + 13 * i + 7) % full;
-                    blocks[i * 512 + j] = block;
-                    selected[block] = 1;
-                }
-                for (unsigned c = 0; c < limit; ++c)
-                    expected[i * stride + c] = limit < 2048 || c / 4 == full || selected[c / 4];
-            }
-            auto out = gpu.output(expected.size());
-            gpu.run(@"causal_mask", {1, n, 1}, 512, {gpu.input(blocks), gpu.scalar(start), gpu.scalar(stride), out});
-            compare("QSA start=" + to_string(start) + " rows=" + to_string(n), out, expected);
-            ++calls;
-            checked += expected.size();
-        }
-    }
-    printf("PASS QSA mask: %u dispatches, %u bytes\n", calls, checked);
-}
 
 void check_argmax(GPU& gpu) {
     constexpr unsigned width = 248320;
@@ -237,9 +137,13 @@ void check_rollback(GPU& gpu) {
 int main() {
     @autoreleasepool {
         try {
-            GPU gpu;
+            GPU gpu(@"metal/operators.metal");
             printf("Metal device: %s\n", gpu.device.name.UTF8String);
-            check_mask(gpu);
+            mask_cases([&](unsigned start, unsigned n, unsigned stride, const auto& blocks, const auto& expected) {
+                auto out = gpu.output(expected.size());
+                gpu.run(@"causal_mask", {1, n, 1}, 512, {gpu.input(blocks), gpu.scalar(start), gpu.scalar(stride), out});
+                compare("QSA start=" + to_string(start) + " rows=" + to_string(n), out, expected);
+            });
             check_argmax(gpu);
             check_routing(gpu);
             check_cache(gpu);

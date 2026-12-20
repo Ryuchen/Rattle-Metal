@@ -1,9 +1,13 @@
-.PHONY: check proofs negative metal examples setup
+.PHONY: check proofs negative metal examples setup frontend scalar offline profiles mask model
+CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -fobjc-arc -framework Foundation -framework Metal
 ANTT := .local/antt
 RATTLE := .local/rattle
 REV := 3237c1496bb7566637d2bacf51c67d8c984d4e56
 
-check: proofs negative metal examples
+check: proofs metal frontend scalar profiles mask
+
+profiles:
+	python3 -B tests/test_decode_profile.py
 
 proofs:
 	$(ANTT) check --no-cache proofs/src
@@ -14,9 +18,48 @@ negative:
 metal: .build/check
 	.build/check
 
-.build/check: tests/check.mm
+.build/check: tests/check.mm tests/gpu.h tests/mask_cases.h
 	@mkdir -p .build
-	xcrun clang++ -std=c++20 -O2 -Wall -Wextra -fobjc-arc -framework Foundation -framework Metal $< -o $@
+	xcrun clang++ $(CXXFLAGS) $< -o $@
+
+frontend:
+	@sh tests/frontend.sh
+
+scalar: .build/scalar .build/qsa.metal
+	.build/scalar .build/qsa.metal
+
+model: .build/mask.metal
+	@sh tests/model.sh "$(MODEL)"
+
+mask: .build/mask
+	.build/mask .build/mask.metal
+
+offline: .build/scalar .build/qsa.metallib .build/mask .build/mask.metallib
+	.build/scalar .build/qsa.metallib
+	.build/mask .build/mask.metallib
+
+.build/mask: tests/mask.mm tests/gpu.h tests/mask_cases.h .build/mask.metal
+	xcrun clang++ $(CXXFLAGS) -I.build $< -o $@
+
+.build/qsa.metal: .build/qsa.h tests/scalar.metal
+	cat $^ > $@
+
+.build/%.metallib: .build/%.metal
+	xcrun -sdk macosx metal -fno-fast-math -c $< -o .build/$*.air
+	xcrun -sdk macosx metallib .build/$*.air -o $@
+
+.build/scalar: tests/scalar.mm tests/gpu.h .build/qsa.h
+	xcrun clang++ $(CXXFLAGS) -I.build $< -o $@
+
+COMPILER := compiler/scalar.py compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
+
+.build/mask.metal: tests/frontend/mask.rt compiler/mask.in $(COMPILER)
+	@mkdir -p .build
+	python3 compiler/scalar.py --emit-mask $< > $@.tmp && mv $@.tmp $@
+
+.build/qsa.h: tests/frontend/qsa.rt $(COMPILER)
+	@mkdir -p .build
+	python3 compiler/scalar.py --emit-unchecked $< > $@.tmp && mv $@.tmp $@
 
 examples:
 	$(ANTT) check --no-cache $(RATTLE)/antt/lib/native/src/OmegaExamples.antt
@@ -31,7 +74,8 @@ setup:
 		git -C $(RATTLE) sparse-checkout set antt/crates antt/kernels antt/lib antt/third_party antt/tools/agda2antt && \
 		git -C $(RATTLE) checkout --detach $(REV); \
 	fi
-	@test "$$(git -C $(RATTLE) rev-parse HEAD)" = "$(REV)" && git -C $(RATTLE) diff --exit-code HEAD -- antt
+	@test "$$(git -C $(RATTLE) rev-parse HEAD)" = "$(REV)" && git -C $(RATTLE) diff --exit-code HEAD -- antt rattle
+	git -C $(RATTLE) sparse-checkout add --stdin < compiler/sources
 	@if [ ! -x $(ANTT) ]; then \
 		(cd $(RATTLE)/antt && cargo +nightly-2026-08-15 build --locked --target-dir ../../target -p antt) && \
 		install -m 755 .local/target/debug/antt $(ANTT); \
