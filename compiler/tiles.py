@@ -194,16 +194,23 @@ inline Products tile_mma(simdgroup_half8x8 a, WeightTiles b, Products acc) {
     for (uint i=0; i<panels; ++i) acc.v[i]=tile_mma(a,b.v[i],acc.v[i]);
     return acc;
 }
+inline Result projection_result(float x){
+#if defined(HC_ACTIVATE) && !SPLIT
+    return hc_epilogue(half(x));
+#else
+    return Result(x);
+#endif
+}
 inline void store_product(device Result* output, uint index, uint column, uint cols, Products acc, uint lane) {
     #ifdef EXPERT_GATE
     half gate=half(acc.v[0].thread_elements()[lane]);
     half up=half(acc.v[1].thread_elements()[lane]);
     output[index]=(gate*gabbro_mlx_sigmoid(gate))*up;
     #else
-    output[index]=Result(acc.v[0].thread_elements()[lane]);
+    output[index]=projection_result(acc.v[0].thread_elements()[lane]);
     #endif
     #if GEMM_TILE==64
-    if (column+32<cols) output[index+32]=Result(acc.v[1].thread_elements()[lane]);
+    if (column+32<cols) output[index+32]=projection_result(acc.v[1].thread_elements()[lane]);
     #endif
 }
 kernel void prompt_gemm(device const half* x,device const uchar* packed,

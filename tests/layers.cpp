@@ -116,12 +116,16 @@ void rattle_run_mtp(unsigned count, unsigned proposed) {
     rattle_draft_chain(count, proposed);
 }
 void rattle_publish_draft() { events.push_back("publish"); }
-unsigned rattle_predict_draft() { return ++guesses == 2 ? 248046 : 31; }
-void rattle_extend_draft(unsigned token, unsigned index) {
-    events.push_back("extend " + std::to_string(token) + " at " + std::to_string(index));
+void rattle_queue_draft(unsigned index) { events.push_back("queue " + std::to_string(index)); }
+void rattle_evaluate_drafts() { events.push_back("evaluate"); }
+unsigned rattle_read_draft(unsigned index) {
+    assert(index == guesses);
+    return ++guesses == 2 ? 248046 : 31;
 }
 
 unsigned rattle_sample_token(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+void rattle_apply_bias() { events.push_back("bias"); }
+void rattle_apply_penalties() { events.push_back("penalties"); }
 unsigned rattle_constrained_token() { return 5; }
 unsigned rattle_maximum() { return 3; }
 void rattle_rank_candidates(unsigned count) { assert(count == 4); }
@@ -251,18 +255,17 @@ unsigned rattle_gdn(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_attention(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 
 unsigned rattle_project_inputs(unsigned x) { return x + 1; }
-unsigned rattle_activate(unsigned x) { return x + 10; }
 void rattle_remember(unsigned previous, unsigned inputs, unsigned decode) {
     assert(previous == 3 && inputs == 2);
     checkpoint = 1 + decode;
 }
-unsigned rattle_recurrent_step(unsigned inputs, unsigned previous, unsigned gates, unsigned st) {
-    assert(inputs == 2 && previous == 3 && gates == 12 && st == 4);
+unsigned rattle_recurrent_step(unsigned inputs, unsigned previous, unsigned st) {
+    assert(inputs == 2 && previous == 3 && st == 4);
     return 10;
 }
 unsigned rattle_convolution(unsigned inputs, unsigned previous) { return inputs + previous; }
-unsigned rattle_prompt_delta(unsigned parts, unsigned gates, unsigned st) { return parts + gates + st; }
-unsigned rattle_delta_update(unsigned parts, unsigned gates, unsigned st) { return parts * gates + st; }
+unsigned rattle_prompt_delta(unsigned parts, unsigned st) { return parts + st; }
+unsigned rattle_delta_update(unsigned parts, unsigned st) { return parts * st; }
 void rattle_save_conv(unsigned result, unsigned slot) { convolution = 10 * result + slot; }
 void rattle_save_state(unsigned result) { next_state = result; }
 unsigned rattle_norm_gate(unsigned result, unsigned inputs) { return result * inputs; }
@@ -386,7 +389,7 @@ int main() {
     events.clear();
     assert(rattle_proposal_window(3, 0, 3, 1, 0, 0, 0, 0) == 0);
     assert(rattle_proposal_window(3, 3, 3, 1, 0, 0, 0, 1) == 0);
-    assert(events == Trace({"lookup 3", "defer", "lookup 3", "merge", "mtp", "extend 31 at 0"}) && guesses == 2);
+    assert(events == Trace({"lookup 3", "defer", "lookup 3", "merge", "mtp", "queue 0", "queue 1", "queue 2", "evaluate"}) && guesses == 2);
     events.clear();
     lookup_result = 2;
     assert(rattle_proposal_window(3, 0, 3, 1, 0, 1, 0, 1) == 2);
@@ -400,12 +403,15 @@ int main() {
     assert(events == Trace({"flash 1", "stop"}));
     puts("PASS ARM64 cached prefill, early stop, lookup, MTP and external drafts");
 
+    events.clear();
     assert(rattle_sample_token(8, 4, 1, 1, 1, 0) == 248069 && reported == 248069);
+    assert(events == Trace({"bias", "penalties"}));
     assert(rattle_sample_token(8, 4, 0, 1, 1, 0) == 5 && reported == 5);
     assert(rattle_sample_token(8, 4, 0, 0, 1, 0) == 3 && reported == 3);
     assert(rattle_sample_token(8, 4, 0, 0, 0, 1) == 12 && reported == 12);
     assert(rattle_generation_window(4, 1) == 2);
     assert(counted == 2 && sampled == 2 && tokens[1] == 248069 && budget == -1);
+    events.clear();
     assert(rattle_graph_slot(4, 0) == 4 && rattle_graph_slot(4, 2) == 3);
     assert(rattle_graph_slot(4, 3) == 0 && rattle_graph_slot(4, 5) == 1);
     puts("PASS ARM64 sampling, generation window and graph slot lifetimes");
@@ -461,10 +467,10 @@ int main() {
     assert(front == 10 && hidden == 3 && restored == 7);
     assert(rattle_layer(4, 0, 1, 0, 1) == 41);
     assert(hidden == 9 && state == 2);
-    assert(rattle_gdn(1, 3, 4, 0, 1, 0) == 44);
-    assert(convolution == 53 && next_state == 21 && !checkpoint);
-    assert(rattle_gdn(1, 3, 4, 0, 0, 1) == 130);
-    assert(convolution == 53 && next_state == 64 && checkpoint == 1);
+    assert(rattle_gdn(1, 3, 4, 0, 1, 0) == 20);
+    assert(convolution == 53 && next_state == 9 && !checkpoint);
+    assert(rattle_gdn(1, 3, 4, 0, 0, 1) == 42);
+    assert(convolution == 53 && next_state == 20 && checkpoint == 1);
     assert(rattle_gdn(1, 3, 4, 1, 0, 1) == 11);
     assert(convolution == 100 && next_state == 10 && checkpoint == 2);
 

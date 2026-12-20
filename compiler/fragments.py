@@ -260,7 +260,7 @@ FRAGMENTS = {
         {
             "row": "thread_position_in_grid.y",
             "head": "thread_position_in_grid.z",
-            "lane": "thread_position_in_threadgroup.x",
+            "lane": "thread_position_in_grid.x",
             "rows": "uint(length)",
         },
         "half channels[4];",
@@ -550,7 +550,7 @@ FRAGMENTS = {
         "",
         {
             "partial_at": ("f32 u32", "float(partials[{0}])"),
-            "put_sum": ("unit u32 f32", "y[{0}]=half({1})"),
+            "put_sum": ("unit u32 f32", "y[{0}]=finish_sum(half({1}))"),
         },
     ),
     "radix_select": (
@@ -995,6 +995,8 @@ FRAGMENTS = {
             "position": ("u32 u32", "route_position({0})"),
             "score": ("f32 u32", "float(scores[{0}])"),
             "expert_value": ("f32 u32", "float(values[{0}])"),
+            "gate": ("f32 u32", "float(gate[{0}])"),
+            "shared_value": ("f32 u32", "float(shared[{0}])"),
             "set_acc": ("unit u32 f32", "sums[{0}]={1}"),
             "acc": ("f32 u32", "sums[{0}]"),
             "output": ("unit u32 f32", "result[{0}]=half({1})"),
@@ -1007,16 +1009,6 @@ FRAGMENTS = {
             "gate": ("f32 u32", "float(g[{0}])"),
             "up": ("f32 u32", "float(u[{0}])"),
             "output": ("unit u32 f32", "result[{0}]=half({1})"),
-        },
-    ),
-    "mix_experts": (
-        {"i": "i"},
-        "",
-        {
-            "gate": ("f32 u32", "float(gate[{0}])"),
-            "shared_value": ("f32 u32 u32", "float(shared[{0}][{1}])"),
-            "routed_value": ("f32 u32 u32", "float(routed[{0}][{1}])"),
-            "output": ("unit u32 u32 f32", "result[{0}][{1}]=half({2})"),
         },
     ),
     "expert_inputs": (
@@ -1174,7 +1166,7 @@ FRAGMENTS = {
 }
 
 
-def generate(folder: Path, source_dir: Path):
+def generate(folder: Path, source_dir: Path, bodies=None):
     lines = ["#pragma once", "namespace rattle {"]
     sources = sorted(source_dir.glob("*.rt"))
     if {path.stem for path in sources} != FRAGMENTS.keys():
@@ -1189,6 +1181,8 @@ def generate(folder: Path, source_dir: Path):
         declared = bindings(data.decode(), name, list(params), calls)
         fn = mir_entry(folder / (name + ".mir"), name, declared)
         code = body(fn, list(params.values()), declared, calls)
+        if bodies is not None:
+            bodies[name] = local + "\n" + code
         lines.append(
             f"// Generated from {source.name}, SHA-256 {hashlib.sha256(data).hexdigest()}"
         )

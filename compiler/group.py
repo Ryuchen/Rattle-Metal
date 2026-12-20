@@ -75,7 +75,7 @@ CALLS = {
     "max_uint": ("u32 u32", "simd_max({0})"),
     "publish_id": ("unit u32 u32", "indices[{0}] = {1}"),
     "shared_id": ("u32 u32", "indices[{0}]"),
-    "save_id": ("unit u32", "ids[group.x] = {0}"),
+    "save_id": ("unit u32", "ids[group.x] = token_id({0})"),
     "copy_new": ("unit u32 u32", "dst[{0}] = rows[{1}]"),
     "copy_old": ("unit u32 u32", "dst[{0}] = old[{1}]"),
     "zero": ("unit u32", "dst[{0}] = 0"),
@@ -150,7 +150,9 @@ TOKEN = """kernel void top_token(device const half* logits, device uint* ids,
     uint lane [[thread_index_in_simdgroup]], uint simd [[simdgroup_index_in_threadgroup]]) {
 #ifdef DRAFT_ROWS
     uint width = selection[1];
+    #define token_id(i) ((i)<uint(selection[0])?(i):uint(selection[2+(i)-selection[0]]))
 #else
+    #define token_id(i) (i)
     constexpr uint width = 248320;
 #endif
     threadgroup float scratch[32];
@@ -600,6 +602,8 @@ def generate(source: Path, mir: Path | None, header: bool) -> str:
         )
         + "\n}"
     )
+    if kernel == "top_token":
+        code += "\n#undef token_id"
     if not header:
         return code
     return (
