@@ -1166,7 +1166,7 @@ FRAGMENTS = {
 }
 
 
-def generate(folder: Path, source_dir: Path, bodies=None):
+def generate(folder: Path, source_dir: Path, bodies=None, wrapped=()):
     lines = ["#pragma once", "namespace rattle {"]
     sources = sorted(source_dir.glob("*.rt"))
     if {path.stem for path in sources} != FRAGMENTS.keys():
@@ -1183,6 +1183,8 @@ def generate(folder: Path, source_dir: Path, bodies=None):
         code = body(fn, list(params.values()), declared, calls)
         if bodies is not None:
             bodies[name] = local + "\n" + code
+        if name in wrapped:
+            continue
         lines.append(
             f"// Generated from {source.name}, SHA-256 {hashlib.sha256(data).hexdigest()}"
         )

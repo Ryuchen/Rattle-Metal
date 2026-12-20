@@ -516,6 +516,8 @@ def body(
             if signature.startswith("unit"):
                 emit(expr + ";")
                 values["v" + dst] = ""
+            elif not reference and not uses["v" + dst]:
+                emit(f"(void)({expr});")
             else:
                 assign(dst, expr)
         elif op == "return" and (result != "unit" or pc + 1 < len(ops)):

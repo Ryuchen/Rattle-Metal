@@ -5,6 +5,18 @@ from specialize import Function
 
 
 class MetalLoops(unittest.TestCase):
+    def test_discarded_atomic_result(self):
+        fn = Function(
+            "count", (), "unit",
+            [("invoke", "0", "increment"), ("return", "unit_0")],
+            ("u32",),
+        )
+        calls = {"increment": ("u32", "atomic_fetch_add_explicit(&n,1u,memory_order_relaxed)")}
+        self.assertEqual(
+            body(fn, [], {"increment": "u32"}, calls),
+            "    (void)(atomic_fetch_add_explicit(&n,1u,memory_order_relaxed));",
+        )
+
     def test_counted_loop(self):
         fn = Function(
             "sum",

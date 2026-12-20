@@ -132,7 +132,10 @@ void rattle_rank_candidates(unsigned count) { assert(count == 4); }
 unsigned rattle_below_min(unsigned index) { return index >= 3; }
 void rattle_begin_cutoff(unsigned count) { assert(count == 3); }
 unsigned rattle_subtract_mass(unsigned index) { return index == 0; }
-unsigned rattle_draw(unsigned count) { return count + 10; }
+void rattle_normalize(unsigned count) { assert(count == 2); }
+void rattle_draw_uniform() { events.push_back("draw"); }
+unsigned rattle_before_cut(unsigned index) { assert(index == 0); return 0; }
+unsigned rattle_candidate(unsigned index) { return index + 11; }
 unsigned rattle_report_token(unsigned token) { reported = token; return token; }
 
 unsigned rattle_confirm_token(unsigned, unsigned, unsigned);
@@ -180,9 +183,9 @@ unsigned rattle_prompt_residual(unsigned h, unsigned mixed) {
     assert(mixed == h);
     return h + 10;
 }
-unsigned rattle_fused_draft(unsigned mixed) {
-    assert(mixed == 112 || mixed == 113);
-    return 20;
+unsigned rattle_fused_draft(unsigned h, unsigned mixed) {
+    assert(mixed == h + 110);
+    return h + 20;
 }
 unsigned rattle_draft_moe(unsigned mixed, unsigned shared) {
     assert(mixed == 21 || mixed == 22 || (mixed == 112 && shared));
@@ -443,6 +446,8 @@ int main() {
     assert(rattle_mix_layout(4, 1) == 4036);
     assert(rattle_gemm_layout(65, 129, 3, 0) == 640302);
     assert(rattle_gemm_layout(65, 129, 16, 0) == 320503);
+    assert(rattle_gemm_layout(65, 32, 8, 0) == 320103);
+    assert(rattle_gemm_layout(65, 33, 8, 0) == 640102);
     assert(rattle_gemm_layout(7, 128, 3, 1) == 320407);
     puts("PASS ARM64 HC and GEMM dispatch layouts");
     assert(rattle_stack(0, 40, 128, 0, 1) == 140);

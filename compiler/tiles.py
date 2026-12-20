@@ -391,6 +391,7 @@ TILES = {
             "tid": "tid",
             "warp": "warp",
             "lane": "lane",
+            "tile_size": "uint(GEMM_TILE)",
         },
         GEMM_OPS,
     ),
