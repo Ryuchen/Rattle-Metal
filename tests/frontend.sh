@@ -17,9 +17,9 @@ xcrun clang++ -std=c++20 -I.build -x c++ - -o .build/pair <<'CPP'
 #include "pair.metal"
 int main() {
     static_assert(MaskLayout::threads == 128);
-    if (MaskLayout::bind(0, 1, 2, 3) != std::vector<int>{1, 0, 3, 2}) return 1;
-    unsigned blocks[512] = {9, 3, 7};
-    return any_block(4096, 12, blocks) && !any_block(4096, 28, blocks) ? 0 : 1;
+    if (MaskLayout::bind(0, 1, 2, 3, 4) != std::vector<int>{1, 0, 3, 2, 4}) return 1;
+    unsigned blocks[1024] = {9, 0, 3, 0, 7};
+    return any_block(4096, 12, blocks, 2) && !any_block(4096, 28, blocks, 2) ? 0 : 1;
 }
 CPP
 .build/pair

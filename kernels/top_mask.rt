@@ -1,0 +1,117 @@
+unsafe extern "Rattle" {
+    safe fn score(i: u32) -> f32;
+    safe fn bits(x: f32) -> u32;
+    safe fn write(i: u32, value: u32);
+    safe fn clear(i: u32);
+    safe fn increment(i: u32);
+    safe fn count(i: u32) -> u32;
+    safe fn shared(i: u32) -> u32;
+    safe fn publish(i: u32, value: u32);
+    safe fn barrier();
+    safe fn prefix(x: u32) -> u32;
+    safe fn sum(x: u32) -> u32;
+}
+
+pub fn top_mask(lane: u32, end: u32, stride: u32) {
+    let valid = end / 4;
+    if valid <= 512 {
+        let mut col = lane;
+        while col < stride {
+            write(col, (col < end) as u32);
+            col += 256;
+        }
+        return;
+    }
+
+    let mut col = valid * 4 + lane;
+    while col < stride {
+        write(col, (col < end) as u32);
+        col += 256;
+    }
+    let mut cutoff = 0u32;
+    let mut needed = 512u32;
+    let mut mask = 0u32;
+    let mut shift = 32u32;
+    while shift > 0 {
+        shift -= 8;
+        clear(lane);
+        barrier();
+        let mut j = lane;
+        while j < valid {
+            let key = bits(score(j));
+            if (key & mask) == cutoff {
+                increment((key >> shift) & 255);
+            }
+            j += 256;
+        }
+        barrier();
+        let bucket = 255 - lane;
+        let size = count(bucket);
+        let mut rank = prefix(size);
+        let total = sum(size);
+        if lane % 32 == 0 { publish(lane / 32, total); }
+        barrier();
+        let mut i = 0u32;
+        while i < lane / 32 {
+            rank += shared(i);
+            i += 1;
+        }
+        if rank < needed {
+            if needed <= rank + size {
+                publish(8, cutoff | (bucket << shift));
+                publish(9, needed - rank);
+                publish(10, size);
+            }
+        }
+        mask |= 255u32 << shift;
+        barrier();
+        cutoff = shared(8);
+        needed = shared(9);
+    }
+
+    if shared(10) == needed {
+        let mut j = lane;
+        while j < valid {
+            let hit = (bits(score(j)) >= cutoff) as u32;
+            let base = j * 4;
+            write(base, hit);
+            write(base + 1, hit);
+            write(base + 2, hit);
+            write(base + 3, hit);
+            j += 256;
+        }
+        return;
+    }
+    let mut seen = 0u32;
+    let mut offset = 0u32;
+    while offset < valid {
+        let rev = offset + lane;
+        let mut key = 0u32;
+        let mut tied = 0u32;
+        if rev < valid {
+            key = bits(score(valid - 1 - rev));
+            tied = (key == cutoff) as u32;
+        }
+        let mut rank = seen + prefix(tied);
+        let total = sum(tied);
+        if lane % 32 == 0 { publish(lane / 32, total); }
+        barrier();
+        let mut i = 0u32;
+        while i < 8 {
+            let n = shared(i);
+            if i < lane / 32 { rank += n; }
+            seen += n;
+            i += 1;
+        }
+        if rev < valid {
+            let hit = ((key > cutoff) as u32) | (tied & ((rank < needed) as u32));
+            let base = (valid - 1 - rev) * 4;
+            write(base, hit);
+            write(base + 1, hit);
+            write(base + 2, hit);
+            write(base + 3, hit);
+        }
+        barrier();
+        offset += 256;
+    }
+}

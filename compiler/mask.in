@@ -2,14 +2,14 @@
 #ifdef __METAL_VERSION__
 #include <metal_stdlib>
 using namespace metal;
-static inline bool any_block(unsigned x0, unsigned x1, device const unsigned* x2) {
+static inline bool any_block(unsigned x0, unsigned x1, device const unsigned* x2, unsigned step) {
 #else
 #include <bitset>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <vector>
-static inline bool any_block(unsigned x0, unsigned x1, const unsigned* x2) {
+static inline bool any_block(unsigned x0, unsigned x1, const unsigned* x2, unsigned step) {
 #endif
 @SCAN@
 }
@@ -20,7 +20,7 @@ kernel void causal_mask(
     const uint row = group.y;
 #else
 static inline void mask_lane(const unsigned* blocks, unsigned start, unsigned stride,
-                             uint8_t* mask, unsigned row, unsigned lane) {
+                             uint8_t* mask, unsigned row, unsigned lane, const unsigned* block_steps) {
 #endif
     @LOOP@
         @WRITE@
@@ -35,7 +35,7 @@ struct MaskLayout {
     static Size grid(size_t rows) { return {1, rows, 1}; }
 
     template<class T>
-    static std::vector<T> bind(T blocks, T start, T stride, T mask) {
+    static std::vector<T> bind(T blocks, T start, T stride, T mask, T block_steps) {
         return {@BINDINGS@};
     }
 
@@ -52,6 +52,7 @@ struct MaskLayout {
 static void causal_mask(std::span<const unsigned> blocks, unsigned start,
                         unsigned stride, std::span<uint8_t> output) {
     constexpr unsigned width = MaskLayout::width;
+    constexpr unsigned block_steps[] = {width, 1};
     size_t rows = MaskLayout::rows(blocks.size(), start, stride, output.size());
     auto src = reinterpret_cast<uintptr_t>(blocks.data());
     auto dst = reinterpret_cast<uintptr_t>(output.data());
@@ -68,6 +69,6 @@ static void causal_mask(std::span<const unsigned> blocks, unsigned start,
     }
     for (unsigned row = 0; row < rows; ++row)
         for (unsigned lane = 0; lane < MaskLayout::threads; ++lane)
-            mask_lane(blocks.data(), start, stride, output.data(), row, lane);
+            mask_lane(blocks.data(), start, stride, output.data(), row, lane, block_steps);
 }
 #endif

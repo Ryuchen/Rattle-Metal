@@ -1,6 +1,7 @@
 {
   "name": "Scalar",
   "mounts": {
+    "RattleIeee": "../.local/rattle/rattle/logic/semantics/ieee",
     "RattleLanguage": "../.local/rattle/rattle/logic/semantics/language",
     "RattleReference": "../.local/rattle/rattle/reference"
   },

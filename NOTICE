@@ -7,6 +7,9 @@ kv_int8.h and gdn.h. The C++ string wrappers were removed, shader fragments
 were joined and indentation was normalized. The routing code was adapted
 by Gabbro from oMLX qwen35_moe_router.py.
 
+kernels/top_mask.rt adapts the radix selection algorithm from Gabbro qsa.h
+above to a single dispatch with direct mask writes and strided score reads.
+
 oMLX
 Copyright 2025 oMLX contributors
 

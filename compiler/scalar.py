@@ -180,7 +180,7 @@ def evaluate(path: list[str], arity: int, checked: bool, callee: str = "", kerne
             bound = conditions[0][2]
             if not bound.isdecimal() or not 0 < int(bound) <= int(size):
                 raise ValueError("scan exceeds array length")
-            pointers[dst] = "x2[i]"
+            pointers[dst] = "x2[i * step]"
         elif op == "address" and callee:
             dst, pointer = args
             if pointer[1:] not in pointers:
@@ -190,17 +190,19 @@ def evaluate(path: list[str], arity: int, checked: bool, callee: str = "", kerne
             dst, base, length = args
             if read(base) != "blocks" or int(length) != QSA_WIDTH:
                 raise ValueError("expected one QSA block array per row")
-            registers["v" + dst] = f"blocks + row * {length}u"
+            registers["v" + dst] = "blocks + row * block_steps[0]"
         elif op == "call" and kernel:
             dst, fn, x, y, z = args
             if (
                 fn != callee
                 or read(x) != "((start + row) + 1)"
                 or read(y) != "col"
-                or read(z) != f"blocks + row * {QSA_WIDTH}u"
+                or read(z) != "blocks + row * block_steps[0]"
             ):
                 raise ValueError("expected a scan of the current row and column")
-            registers["v" + dst] = f"any_block({read(x)}, {read(y)}, {read(z)})"
+            registers["v" + dst] = (
+                f"any_block({read(x)}, {read(y)}, {read(z)}, block_steps[1])"
+            )
         elif op in ("mul32", "add32", "sub") and kernel:
             dst, left, right = args
             symbol = {"mul32": "*", "add32": "+", "sub": "-"}[op]
@@ -224,7 +226,7 @@ def evaluate(path: list[str], arity: int, checked: bool, callee: str = "", kerne
         elif op == "call" and callee:
             dst, fn, x, y, z = args
             inputs = [read(x), read(y), read(z)]
-            if fn != callee or inputs != ["x0", "x1", "x2[i]"]:
+            if fn != callee or inputs != ["x0", "x1", "x2[i * step]"]:
                 raise ValueError(
                     "expected the predicate on this column and array element"
                 )
@@ -457,6 +459,8 @@ def mask_kernel(source: str, ir: str, scan_body: str) -> str:
     (write,) = writes
     if " = any_block(" not in write:
         raise ValueError("expected the scan result at each output position")
+    metal.append(f"device const uint* block_steps [[buffer({len(bindings)})]]")
+    bindings.append("block_steps")
     metal += [
         "uint3 group [[threadgroup_position_in_grid]]",
         "uint lane [[thread_index_in_threadgroup]]",

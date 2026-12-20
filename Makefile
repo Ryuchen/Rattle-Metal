@@ -1,10 +1,10 @@
-.PHONY: check proofs negative metal examples setup frontend scalar offline profiles mask replay model
+.PHONY: check proofs negative metal examples setup frontend scalar offline profiles mask replay model group verify-header benchmark
 CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -fobjc-arc -framework Foundation -framework Metal
 ANTT := .local/antt
 RATTLE := .local/rattle
 REV := 3237c1496bb7566637d2bacf51c67d8c984d4e56
 
-check: proofs metal frontend scalar profiles mask
+check: proofs metal frontend scalar profiles mask group
 
 profiles:
 	python3 -B tests/test_decode_profile.py
@@ -28,18 +28,32 @@ frontend:
 scalar: .build/scalar .build/qsa.metal
 	.build/scalar .build/qsa.metal
 
-replay: .build/mask.metal
+verify-header: .build/top_mask.h
+	cmp $< ../Gabbro/src/gabbro/cpp/top_mask.h
+
+replay: verify-header .build/mask.metal
 	@sh tests/model.sh
 
-model: .build/mask.metal
+benchmark: verify-header .build/mask.metal
+	@sh tests/model.sh --benchmark
+
+model: verify-header .build/mask.metal
 	@sh tests/model.sh "$(or $(MODEL),$(error Set MODEL to the Qwen4 model directory))"
 
 mask: .build/mask
 	.build/mask .build/mask.metal
 
-offline: .build/scalar .build/qsa.metallib .build/mask .build/mask.metallib
+group: .build/group .build/top_mask.metal .build/reduce.metal
+	.build/group .build/top_mask.metal .build/reduce.metal
+
+.build/group: tests/group.mm tests/gpu.h
+	@mkdir -p .build
+	xcrun clang++ $(CXXFLAGS) $< -o $@
+
+offline: .build/group .build/top_mask.metallib .build/reduce.metallib .build/scalar .build/qsa.metallib .build/mask .build/mask.metallib
 	.build/scalar .build/qsa.metallib
 	.build/mask .build/mask.metallib
+	.build/group .build/top_mask.metallib .build/reduce.metallib
 
 .build/mask: tests/mask.mm tests/gpu.h tests/mask_cases.h .build/mask.metal
 	xcrun clang++ $(CXXFLAGS) -I.build $< -o $@
@@ -55,6 +69,14 @@ offline: .build/scalar .build/qsa.metallib .build/mask .build/mask.metallib
 	xcrun clang++ $(CXXFLAGS) -I.build $< -o $@
 
 COMPILER := compiler/scalar.py compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
+
+.build/top_mask.h: kernels/top_mask.rt compiler/group.py $(COMPILER)
+	@mkdir -p .build
+	python3 -B compiler/group.py --header $< > $@.tmp && mv $@.tmp $@
+
+.build/%.metal: kernels/%.rt compiler/group.py $(COMPILER)
+	@mkdir -p .build
+	python3 -B compiler/group.py $< > $@.tmp && mv $@.tmp $@
 
 .build/mask.metal: tests/frontend/mask.rt compiler/mask.in $(COMPILER)
 	@mkdir -p .build

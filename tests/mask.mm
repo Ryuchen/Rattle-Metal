@@ -12,8 +12,9 @@ static void dispatch_mask(GPU& gpu, Binding blocks, unsigned start, unsigned str
     size_t rows = MaskLayout::rows(count, start, stride, mask.buffer.length - mask.offset);
     if (blocks.buffer == mask.buffer && blocks.offset < mask.offset + rows * stride)
         throw invalid_argument("overlapping mask buffers");
+    auto steps = gpu.input(vector<unsigned>{MaskLayout::width, 1});
     gpu.run(@"causal_mask", MaskLayout::grid<MTLSize>(rows), MaskLayout::threads,
-            MaskLayout::bind<Binding>(blocks, gpu.scalar(start), gpu.scalar(stride), mask));
+            MaskLayout::bind<Binding>(blocks, gpu.scalar(start), gpu.scalar(stride), mask, steps));
 }
 
 static void invalid_masks(GPU& gpu) {

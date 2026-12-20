@@ -1,5 +1,7 @@
 from Prim.Native.String use ◌++◌
+from RattleIeee.Float use Format
 use RattleLanguage.Syntax as Mir
+from RattleReference.Names.Items use Items, item
 from RattleReference.Encoding.BuiltIn use of_code, of_type
 from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
@@ -19,6 +21,8 @@ num n = decimal (digits_of n)
 abbrev ty : Mir.Ty → String
 ty (Mir.int Mir.u32) = "u32"
 ty (Mir.int Mir.u8) = "u8"
+ty Mir.bool = "bool"
+ty (Mir.float Format.binary32) = "f32"
 ty Mir.usize = "usize"
 ty Mir.unit = "unit"
 ty Mir.non_null = "ptr"
@@ -32,6 +36,14 @@ args (first ∷ rest) = " " ++ ty first ++ args rest
 abbrev operand : Mir.Operand → String
 operand (Mir.copy i) = " v" ++ num i
 operand (Mir.constant t n) = " " ++ ty t ++ "_" ++ num n
+
+abbrev symbol : Text → String
+symbol [] = ""
+symbol (x ∷ xs) = "_" ++ num x ++ symbol xs
+
+abbrev operands : List Mir.Operand → String
+operands [] = ""
+operands (x ∷ xs) = operand x ++ operands xs
 
 mod _ (terms : List Mir.Term) where
   abbrev array_length : ℕ → String
@@ -77,8 +89,21 @@ mod _ (terms : List Mir.Term) where
   assign i (Mir.binary Mir.lt (Mir.int Mir.u32) x y) = ";lt " ++ num i ++ operand x ++ operand y
   assign i (Mir.binary Mir.ge (Mir.int Mir.u32) x y) = ";ge " ++ num i ++ operand x ++ operand y
   assign i (Mir.binary Mir.eq (Mir.int Mir.u32) x y) = ";eq " ++ num i ++ operand x ++ operand y
+  assign i (Mir.cast Mir.bool (Mir.int Mir.u32) x) = ";flag " ++ num i ++ operand x
+  assign i (Mir.binary (Mir.add Mir.strict) (Mir.float Format.binary32) x y) =
+      ";fadd " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary (Mir.mul Mir.strict) (Mir.float Format.binary32) x y) =
+      ";fmul " ++ num i ++ operand x ++ operand y
+  assign i (Mir.binary op (Mir.int Mir.u32) x y) =
+      let name : String = elim op [
+        | Mir.le ↦ "le" | Mir.gt ↦ "gt" | Mir.bit_and ↦ "and" | Mir.bit_or ↦ "or"
+        | Mir.sub Mir.strict ↦ "sub32" | Mir.rem Mir.strict ↦ "rem32"
+        | Mir.shl Mir.strict ↦ "shl" | Mir.shr Mir.strict ↦ "shr"
+        | _ ↦ "unsupported-rvalue"
+      ] in ";" ++ name ++ " " ++ num i ++ operand x ++ operand y
   assign _ _ = ";unsupported-rvalue"
 
+mod _ (items : Items) (terms : List Mir.Term) where
   abbrev emit : Mir.Body → String
   emit Mir.skip = ""
   emit (Mir.seq (Mir.block inner) rest) = ";block" ++ emit inner ++ ";end" ++ emit rest
@@ -89,17 +114,19 @@ mod _ (terms : List Mir.Term) where
   emit (Mir.seq Mir.unreachable _) = ";unreachable"
   emit (Mir.seq (Mir.call i (Mir.function fn []) [ x, y, z ]) rest) =
       ";call " ++ num i ++ " " ++ num fn ++ operand x ++ operand y ++ operand z ++ emit rest
+  emit (Mir.seq (Mir.call i (Mir.function fn []) xs) rest) =
+      ";invoke " ++ num i ++ " " ++ symbol (item items fn).name ++ operands xs ++ emit rest
   emit (Mir.seq (Mir.with_storage p t inner) rest) =
       ";alloc " ++ num p ++ " " ++ ty t ++ emit inner ++ ";free " ++ num p ++ emit rest
   emit (Mir.seq (Mir.store (Mir.deref (Mir.copy p) t) x) rest) =
       ";store " ++ num p ++ " " ++ ty t ++ operand x ++ emit rest
-  emit (Mir.seq (Mir.assign i value) rest) = assign i value ++ emit rest
+  emit (Mir.seq (Mir.assign i value) rest) = assign terms i value ++ emit rest
   emit (Mir.seq (Mir.return x) Mir.skip) = ";return" ++ operand x
   emit _ = ";unsupported-statement"
 
-abbrev encode : Mir.Function → String
-encode f = elim f.generics.parameter_count [
-  | zero ↦ ty f.result ++ args f.parameters ++ emit f.generics.terms f.body
+abbrev encode : Items → Mir.Function → String
+encode items f = elim f.generics.parameter_count [
+  | zero ↦ ty f.result ++ args f.parameters ++ emit items f.generics.terms f.body
   | _ ↦ "unsupported generics"
 ]
 
@@ -121,18 +148,18 @@ lower source =
     let input : Crate = record { name = text "app"; dependencies = []; files = [ ([], source) ] } in
     elim ((compile_crate start core >>= λ next. compile_crate next input) tt) [
       | accepted (c, _) ↦ elim c.definitions [
-        | [ of_code _ f, of_type _ _ ] ↦ "scalar-v4 " ++ encode f
+        | [ of_code _ f, of_type _ _ ] ↦ "scalar-v4 " ++ encode c.items f
         | [ of_code id f, of_code callee scan, of_code _ kernel, of_type _ _ ] ↦
             "scalar-v4 "
-            ++ encode f
+            ++ encode c.items f
             ++ "|scan "
             ++ num id
             ++ " "
-            ++ encode scan
+            ++ encode c.items scan
             ++ "|kernel "
             ++ num callee
             ++ " "
-            ++ encode kernel
+            ++ encode c.items kernel
         | _ ↦ "expected a scalar function or a predicate, scan and kernel"
       ]
       | refused (Failure.invalid why) ↦ "invalid " ++ why

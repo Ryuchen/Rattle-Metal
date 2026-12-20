@@ -12,7 +12,7 @@
 | 早期本机实验 | 原生 AnTT 检查参考前端的 91 个模块。QSA 列索引可生成 MIR，错误类型被拒绝 | 实验使用空的 core，靠文本查看 MIR。函数返回 7 却承诺返回 8，仍被接受 |
 | [Gabbro 54bd9567](https://github.com/Ryuchen/Gabbro/tree/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22) | 原生张量、命令提交、图回放、MTP 回滚、前缀快照、真实模型回归 | 模型规则与硬件调度交织，尚未接入生成代码 |
 
-早期实验保存在本机 `.local/phase2/probe/`。现有[第二阶段实验](README.md#第二阶段实验)用 `make check offline` 复现。可见性判断、定长数组扫描、行列索引、线程组宽度和缓冲区槽位均由 `.rt` 生成。AnTT 逐路径检查标量后置条件。后端固定每行一个线程组，宿主检查视图范围。通过 [Gabbro 回放适配器](integration/gabbro_mask.h) 和 `make replay` 核对张量视图、跨位置复用和尺寸变化时的重建。`make model MODEL=/path/to/model` 在临时构建中分别核对跨层掩码复用和后续整模型解码回放。非连续视图仍需整理成连续输入，循环证明、正式编译器接入和生产切换尚未完成。
+早期实验保存在本机 `.local/phase2/probe/`。现有[第二阶段实验](README.md#第二阶段实验)用 `make check offline` 复现。可见性判断、定长数组扫描、行列索引、线程组宽度和缓冲区槽位均由 `.rt` 生成。AnTT 逐路径检查标量后置条件。后端固定每行一个线程组，宿主检查视图范围。通过 [Gabbro 回放适配器](integration/gabbro_mask.h) 和 `make replay` 核对非连续视图直接寻址、跨位置复用和尺寸变化时的重建。[Top-512 与 Mask](kernels/top_mask.rt) 已由参考前端生成单个 Metal 内核，并接入 Gabbro 稠密掩码调用。分区索引和有序块输出仍由原生实现负责。`make benchmark` 对照两条路径的调度时间，`make model MODEL=/path/to/model` 对照真实调度、隐藏状态、后续 logits 和整模型回放。[混合精度点积](kernels/reduce.rt)覆盖 FP16 读取、FP32 加乘、SIMD 求和与线程组共享内存。正式编译器、完整循环和同步证明、双模型发布验收仍未完成。
 
 ## 2. 目标架构与所有权
 

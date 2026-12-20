@@ -1,0 +1,27 @@
+unsafe extern "Rattle" {
+    safe fn load_half(i: u32) -> f32;
+    safe fn load_float(i: u32) -> f32;
+    safe fn sum_float(x: f32) -> f32;
+    safe fn publish_float(i: u32, x: f32);
+    safe fn shared_float(i: u32) -> f32;
+    safe fn barrier();
+    safe fn save(x: f32);
+}
+
+pub fn reduce(lane: u32, n: u32) {
+    let mut value = 0.0f32;
+    let mut i = lane;
+    while i < n {
+        value += load_half(i) * load_float(i);
+        i += 256;
+    }
+    let partial = sum_float(value);
+    if lane % 32 == 0 { publish_float(lane / 32, partial); }
+    barrier();
+    if lane < 32 {
+        let mut part = 0.0f32;
+        if lane < 8 { part = shared_float(lane); }
+        let result = sum_float(part);
+        if lane == 0 { save(result); }
+    }
+}
