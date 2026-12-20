@@ -290,7 +290,7 @@ The [profile reader](tests/decode_profile.py) aligns step numbers and token IDs,
 
 For a kernel change, start with the corresponding [Rattle source](kernels), [properties](proofs/src), and [device tests](tests/check.mm). Keep the reference snapshot independent so it can catch changes in generated behavior. Run `make check offline` and include the device, toolchain, commands, and any untested cases in your report. For changes that affect Gabbro, check the generated headers and run the relevant integration tests.
 
-The [roadmap](ROADMAP.md) is available in Simplified Chinese. It covers the compiler port, kernel generation, and the planned migration of inference workloads.
+The [roadmap](ROADMAP.md) covers the compiler port, kernel generation, and the planned migration of inference workloads.
 
 ## License and acknowledgments
 

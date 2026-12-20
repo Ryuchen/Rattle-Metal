@@ -1,196 +1,220 @@
-# Rattle-Metal 与 Gabbro 实施路线
+# Rattle-Metal and Gabbro roadmap
 
-目标是在 Apple Silicon 上用 Rattle 编写、验证和编译 Gabbro 的推理核心。以 M1 Max 和 Qwen4 为首个交付平台，最终用户只安装原生 Gabbro 和模型权重。
+The goal is to write, verify, and compile Gabbro's inference core in Rattle on Apple Silicon. The first target is Qwen4 on an M1 Max. End users should need only the native Gabbro application and model weights.
 
-**第一项交付是可复现的 QSA Mask。** 从一份 `.rt` 生成 ARM64 参考函数和 Metal 内核，在独立测试及真实模型中验证。同步推进正式编译器自举、契约检查和推理状态规格。每个阶段分别记录能运行的代码、已证明的性质、实测覆盖和仍须信任的组件。
+The first milestone is a reproducible QSA causal mask. One `.rt` file must generate an ARM64 reference function and a Metal kernel. Both must agree with independent implementations in standalone tests and run through the intended path in a real model. Each phase records what runs, what has been proved, which cases have been tested, and which components still need to be trusted.
 
-**当前进度**　Gabbro 已接入生成的 QSA 融合掩码、Argmax、KV 追加、GDN 历史恢复、INT8 KV 打包、MoE Top-8 和 MTP 状态决策。原生前端和自举输入已有[独立检查](README.md#bootstrap-results)。Linux 上游编译器已完成自举，第 2D 节的 Darwin 原生自举尚未完成，生成代码仍依赖参考前端、手写的设备操作映射和平台编译器。
+## 1. Starting point and current status
 
-## 1. 从哪里出发
+### Starting point
 
-| 基线 | 已经具备 | 还缺什么 |
+| Baseline | What worked | What remained open |
 | --- | --- | --- |
-| Rattle-Metal `bb0bcc8` | 19 条手写整数性质、3 个辅助定义、六类 Metal 算子和独立 CPU 对照 | 证明和 Metal 快照之间没有自动的语义关联 |
-| 早期本机实验 | 原生 AnTT 检查参考前端的 91 个模块。QSA 列索引可生成 MIR，错误类型被拒绝 | 实验使用空的 core，靠文本查看 MIR。函数返回 7 却承诺返回 8，仍被接受 |
-| [Gabbro 54bd9567](https://github.com/Ryuchen/Gabbro/tree/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22) | 原生张量、命令提交、图回放、MTP 回滚、前缀快照、真实模型回归 | 模型规则与硬件调度交织，尚未接入生成代码 |
+| Rattle-Metal `bb0bcc8` | 19 handwritten integer properties, three helper definitions, six families of Metal operators, and independent CPU references | No automatic link between the properties and the semantics of the Metal snapshot |
+| Early native experiment | AnTT checked 91 reference frontend modules. The QSA column calculation produced MIR, and the frontend caught type errors. | The experiment used an empty `core` and relied on printed MIR. It accepted a function that returned 7 despite promising 8. |
+| [Gabbro at `54bd9567`](https://github.com/Ryuchen/Gabbro/tree/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22) | Native tensors, command submission, graph replay, MTP rollback, prefix snapshots, and model regression tests | Model rules and hardware scheduling were intertwined. Generated code had yet to enter the execution path. |
 
-现有[第二阶段实验](README.md#kernel-walkthrough)用 `make check offline` 复现。可见性判断、定长数组扫描、行列索引、线程组宽度和缓冲区槽位均由 `.rt` 生成。AnTT 逐路径检查标量后置条件。后端固定每行一个线程组，宿主检查视图范围。通过 [Gabbro 回放适配器](integration/gabbro_mask.h) 和 `make replay` 核对非连续视图直接寻址、跨位置复用和尺寸变化时的重建。[Top-512 与 Mask](kernels/top_mask.rt) 已由参考前端生成单个 Metal 内核，并接入 Gabbro 稠密掩码调用。分区索引和有序块输出仍由原生实现负责。`make benchmark` 对照两条路径的调度时间，`make model MODEL=/path/to/model` 对照真实调度、隐藏状态、后续 logits 和整模型回放。[混合精度点积](kernels/reduce.rt)覆盖 FP16 读取、FP32 加乘、SIMD 求和与线程组共享内存。正式编译器、完整循环和同步证明、双模型发布验收仍未完成。
+### What works today
 
-## 2. 目标架构与所有权
+- **Kernel generation.** Run `make check offline` to reproduce the [kernel walkthrough](README.md#kernel-walkthrough). The compiler derives visibility decisions, fixed-length scans, row and column indices, threadgroup width, and buffer slots from Rattle source. AnTT checks scalar postconditions along each supported path. The backend assigns one threadgroup per row, and the host checks view bounds.
+- **Graph replay.** With a [compatible Gabbro checkout](README.md#gabbro-integration), `make replay` exercises the [replay adapter](integration/gabbro_mask.h). It checks direct access to noncontiguous views, plan reuse at different positions, and rebuilding after a shape change.
+- **Operator integration.** The Gabbro integration uses a [single dispatch for Top-512 selection and masking](kernels/top_mask.rt) when it needs a dense mask. Partitioned indices and ordered block lists still use native code. The integration also covers Argmax, KV appends, GDN history recovery, INT8 KV packing, MoE Top-8, and MTP state decisions.
+- **Device tests.** The [mixed-precision dot product](kernels/reduce.rt) exercises FP16 reads, FP32 arithmetic, SIMD reductions, and threadgroup memory. With Gabbro, `make benchmark` measures the two dispatch strategies. `make model MODEL=/path/to/model` compares the dispatched pipelines, hidden states, subsequent logits, and full-model replay.
+- **Compiler port.** The [Linux bootstrap and standard library comparison](README.md#bootstrap-results) are complete. Linux Stages 4 and 5 produced identical files. All seven packages matched across Linux and macOS, including 146 upstream skips. The Darwin backend can run selected functions and call the upstream AnTT interface.
 
-| 边界 | 归属 | 负责的决定 |
+Native Darwin self-hosting, full standard library code generation, proofs for loops and synchronization, and release validation on both model formats remain open. Kernel generation still depends on the reference frontend, handwritten mappings for device operations, and platform compilers.
+
+## 2. Target architecture and ownership
+
+| Component | Owner | Responsibilities |
 | --- | --- | --- |
-| 编译器与验证器 | Rattle-Metal | 正式前端、MIR、证明义务、目标语义、ARM64 与 Metal 代码生成、生成接口和验证记录 |
-| 通用算子库 | Rattle-Metal | 标量、张量视图、归约、并行访问、量化基础操作及其规格 |
-| 模型与推理核心 | Gabbro 的 Rattle 源码 | Qwen4 层结构、专用算子、采样、候选验收、会话状态转换、执行计划 |
-| 设备运行时 | Gabbro 现有 C++ / Objective-C++ | 权重映射、实际缓冲区、命令队列、同步、流水线、ANE 调用、磁盘读写 |
-| 服务 | Gabbro 现有 C++ | 模型生命周期、分词、资源预算、取消、协议、流式输出、工具和界面 |
+| Compiler and verifier | Rattle-Metal | Upstream compiler frontend, MIR, proof obligations, target semantics, ARM64 and Metal code generation, generated interfaces, and verification records |
+| Shared operator library | Rattle-Metal | Scalars, tensor views, reductions, parallel memory access, quantization primitives, and their specifications |
+| Model and inference core | Rattle sources in Gabbro | Qwen4 layers, model-specific operators, sampling, draft acceptance, session transitions, and execution plans |
+| Device runtime | Gabbro C++ and Objective-C++ | Weight mapping, buffer allocation, command queues, synchronization, pipelines, ANE calls, and disk I/O |
+| Service | Gabbro C++ | Model lifecycle, tokenization, resource budgets, cancellation, protocols, streaming, tools, and user interface |
 
-保持两个独立仓库。Rattle-Metal 发布带版本的工具链和接口定义。Gabbro 固定工具链版本，在构建时编译自己的模型源码。首批算子使用现有 Metal 源码加载路径验证，发布目标为提前生成 ARM64 对象、Metal 库和接口描述。安装包无需 Rust、AnTT、Bazel 或相邻源码目录。
+Keep the repositories independent. Rattle-Metal will publish a versioned toolchain and interface definitions. Gabbro will pin a toolchain version and compile its model sources at build time. The first operators use Gabbro's existing Metal source loader. The release build should ship precompiled ARM64 objects, Metal libraries, and interface descriptions. Installation should require no Rust, AnTT, Bazel, or adjacent source checkout.
 
-Gabbro 继续拥有唯一的张量分配器和命令队列管理逻辑。Rattle 生成的计划描述读写关系与生命周期。宿主在绑定时校验张量形状、字节范围、别名和设备能力。保留单活跃模型、串行生成、现有 API、权重格式、适配器与缓存兼容行为。并发调度单独立项。
+Gabbro retains a single tensor allocator and owns command queues. Generated plans describe reads, writes, and lifetimes. At binding time the host validates shapes, byte ranges, aliasing, and device capabilities. Preserve the single active model, serial generation, existing APIs, weight formats, adapters, and cache compatibility. Concurrent scheduling is a separate project.
 
-## 3. 工作顺序
+## 3. Delivery phases
 
-| 阶段 | 可以开始的条件 | 升级到下一阶段的证据 |
+| Phase | When work can start | Evidence needed to advance |
 | --- | --- | --- |
-| 1 基线 | 已完成 | 手写性质、负例、CPU 和 GPU 对照可重复运行 |
-| 2 工具链 | 现在 | QSA 从源码生成并实跑。正式编译器产出的已验证 MIR 进入生成链。两项分别验收 |
-| 3 算子替换 | 有生成内核和稳定接口即可在测试构建接入 | 首批六类算子逐项通过契约、真实模型和性能检查，生产调用切换 |
-| 4 推理状态 | 现在即可写规格和录制回归样本，切换依赖正式契约与宿主接口 | 部分接受、取消、快照恢复和分叉续算通过 |
-| 5 模型与计划 | 状态接口稳定，所需算子已有正式接口 | 两种 Qwen4 格式完成全模型生成、图回放和独立安装验证 |
-| 6 高性能与后端证明 | 现在即可建立目标语义和基准，优化依赖稳定的参考实现 | 逐算子完成性能替换，发布可复核的证明范围和剩余假设 |
+| 1. Baseline | Complete | Repeatable property checks, historical counterexamples, and CPU and GPU comparisons |
+| 2. Toolchain | In progress | Demonstrate QSA generation and execution, then separately show that verified MIR from the upstream compiler feeds the same generator. |
+| 3. Operators | A generated kernel and stable interface are available for a test build. | Each of the first six operator families passes contract, model, and performance checks before its production call sites switch. |
+| 4. Inference state | Specifications and regression traces can proceed now. Production use depends on the contracts and host interface. | Partial acceptance, cancellation, snapshot restoration, and branching continuations agree with the reference. |
+| 5. Model and plans | State interfaces are stable and the required operators have defined interfaces. | Both Qwen4 formats pass full-model generation, graph replay, and standalone installation tests. |
+| 6. Performance and backend proofs | Target semantics and benchmarks can start now. Optimization needs a stable reference. | Each replacement meets its performance target and publishes the proof scope and remaining assumptions. |
 
-阶段编号表示交付顺序。编译器自举、算子生成、状态规格、性能基线和目标语义可以并行开发。两套仓库的测试在同一台 M1 Max 上串行执行，避免抢占统一内存。
+The phases describe delivery order. Compiler bootstrapping, kernel generation, state specifications, performance baselines, and target semantics can progress in parallel. Run the two repositories' tests serially on the same M1 Max to avoid contention for unified memory.
 
-## 4. 第二阶段如何落地
+## 4. Phase 2 implementation
 
-### 2A 固化实验与编译接口
+### 2A. Make the frontend experiment reproducible
 
-1. 将四个样例、AnTT 驱动和依赖清单纳入版本控制。固定 [上游版本](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)，支持全新目录重建。原始日志、缓存和二进制留在本机。
-2. 从 AnTT 中的类型化数据导出有版本的结构化 MIR 子集。保留函数签名、位宽、溢出语义、控制流、内存访问和源码定位。禁止把 `antt nf` 的打印文本当成长期接口。
-3. 明确区分前端实验和正式验证。只有正式验证成功才能写入契约通过标记。缺失证明、未知指令、未解析类型或目标不匹配时拒绝发布，给出文件和原因。
+1. Track the four examples, AnTT driver, and dependency manifest. Pin the [upstream revision](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) and reproduce the build from an empty directory. Keep raw logs, caches, and binaries local.
+2. Export a versioned, structured MIR subset from typed AnTT values. Preserve signatures, bit widths, overflow behavior, control flow, memory accesses, and source locations. Keep the diagnostic output of `antt nf` out of the long-term interface.
+3. Record a contract as verified only after formal verification succeeds. Block a verified release if a proof is missing, an instruction is unknown, a type is unresolved, or the target mismatches. Report the source file and reason.
 
-用 QSA 乘加、定长数组读取和不同循环上界的执行结果验收。最小 core 目前包含 `Copy` 和简化的 `MutSlice`，完整标准库的移植另行验收。
+Check the QSA multiply-add, fixed-size array reads, and loops with different upper bounds. The minimal `core` contains `Copy` and a simplified `MutSlice`. Validate the full standard library separately.
 
-### 2B 让同一份源码在 CPU 和 GPU 上运行
+### 2B. Run the same source on CPU and GPU
 
-先支持固定宽度整数、布尔值、分支、定界循环和连续张量视图。以 `block * 4 + lane` 验证标量路径，再扩展到完整掩码。每项语义都要写清楚合法输入、越界和溢出条件。
+Start with fixed-width integers, Booleans, branches, bounded loops, and contiguous tensor views. Exercise `block * 4 + lane` before generating the complete mask. Specify valid inputs, out-of-bounds behavior, and overflow conditions for every operation.
 
-| 产物 | 第一版实现 | 必须捕获的错误 |
+| Output | Initial implementation | Failure cases to catch |
 | --- | --- | --- |
-| ARM64 函数 | 先生成受限 C，交给本机 Clang 生成对象，通过 C ABI 调用 | 符号扩展、乘加溢出、字节与元素偏移混淆 |
-| Metal 内核 | 从结构化表示生成 MSL，显式描述每个线程的写入范围和屏障 | 线程组尺寸错误、重复写入、屏障缺失、尾部越界 |
-| 绑定描述 | 从同一签名生成宿主参数顺序和内核绑定，声明读写模式、长度和对齐 | 输出槽错位、越界视图、输入输出发生非法重叠 |
+| ARM64 function | Generate restricted C, compile it with the host Clang, and invoke it through the C ABI. | Incorrect sign extension, multiply-add overflow, and confusion between byte and element offsets |
+| Metal kernel | Generate Metal Shading Language (MSL) from structured IR, with explicit per-thread write ranges and barriers. | Incorrect threadgroup sizes, duplicate writes, missing barriers, and tail overruns |
+| Binding description | Derive host argument order and kernel bindings from one signature, including access modes, lengths, and alignment. | Misplaced outputs, views outside their buffers, and illegal overlap between inputs and outputs |
 
-首版 CPU 路径将 Clang 和平台 ABI 列为可信组件。独立手写 CPU 对照继续保留，防止两个生成后端共享错误。若并行化改变计算顺序，需要单独证明或测试该变换。
+The initial CPU path trusts Clang and the platform ABI. Keep an independent handwritten CPU reference to catch mistakes shared by both generators. Any parallel transformation that changes evaluation order needs its own proof or test.
 
-### 2C 在 Gabbro 中验证第一个候选
+### 2C. Validate the first candidate in Gabbro
 
-- 固定为 `qsa.h` 的 `causal_mask`。先把选择好的块索引作为输入，块打分、Top-512 和稀疏注意力另行验收。
-- 定义合法输入。短行走稠密因果路径。长行只选择完整块，处理末尾 0 至 3 个位置，未来列全部清零。明确索引有效性、唯一性和输出行跨度，验证实际调用方满足前置条件。
-- 复用现有 36 组输入和 3,645,640 字节基线，补充非零缓冲区偏移、行间填充、保护区、非法索引和不足容量。非法输入应在调用边界或证明中拒绝，避免直接发往 GPU。
-- 将 [测试程序](tests/check.mm) 的默认 Metal 编译选项与 Gabbro `metal_plan.h` 的 `MathModeSafe` 对齐，记录 SDK、编译选项和设备。比较手写 CPU、生成 CPU、现有 Metal、生成 Metal 四份结果。
-- 在 Gabbro 测试构建里使用实际的 `gbr::Tensor`、`native::Plan` 和图回放路径，验证非零偏移、跨阈值、取消和下一轮续算。记录实际执行的内核标识，防止测到旧实现。
+Use `causal_mask` in `qsa.h` as the first candidate. Start with preselected block IDs. Validate block scoring, Top-512 selection, and sparse attention separately.
 
-**通过条件**为四路逐字节一致，保护区完整，故意改错尾部或绑定能被检出，真实调用链命中新内核。此时可宣称生成算子通过实测。生产切换还需满足下文的契约和发布条件。
+- Short rows use dense causal visibility. Long rows select complete blocks, retain the visible tail of zero to three positions, and clear every future column. Specify ID validity, uniqueness, and output row stride. Check those preconditions at the real call sites.
+- Start with the original 36 cases and 3,645,640 output bytes. Add nonzero offsets, row padding, guard regions, invalid indices, and undersized buffers. Rule out invalid inputs by proof or reject them at the call boundary before GPU submission.
+- Match the [test harness](tests/check.mm) to `MathModeSafe` in Gabbro's `metal_plan.h`. Record the SDK, compiler flags, and device. Compare handwritten CPU, generated CPU, original Metal, and generated Metal outputs.
+- Exercise real `gbr::Tensor` objects, `native::Plan`, and graph replay in a Gabbro test build. Cover offsets, threshold crossings, cancellation, and continuation. Record the kernel identifiers that actually ran.
 
-### 2D 并行移植正式编译器
+**Acceptance requires byte-for-byte agreement across all four paths.** Guard regions must remain intact, tests must detect deliberately incorrect tails or bindings, and the model must execute the generated kernel. These results establish device coverage. A production switch also requires the [release checks](#9-production-acceptance-and-rollback).
 
-[参考前端](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/reference/README.md)可用于生成实验，正式编译器负责借用、契约和证明义务。完整移植分成四个可单独失败和复查的里程碑。
+### 2D. Port the upstream compiler in parallel
 
-1. **建立上游对照。** 固定 x86-64 Linux 工具链，按[自举步骤](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/README.md)生成正式编译器，保存标准库、语言测试和已验证 MIR。它只用于开发和交叉核对。
-2. **分离宿主和目标。** 清理构建脚本对 GNU 工具、musl、Linux 路径和缓存身份的依赖。定义 Darwin ARM64 布局、调用约定、对象格式、链接、启动、线程、分配器和 AnTT 互操作，逐项用原生程序验收。
-3. **跨过首次自举。** 在已有编译器可运行的平台增加 Darwin 交叉目标。先覆盖生成编译器自身所需的完整语言特性，链接本机运行时和 AnTT，得到能在 M1 Max 启动的首个正式编译器。受限标量 C 后端不能直接承担这一步。
-4. **完成原生自举。** 用 Mac 上的编译器重建自身，比较连续两轮同配置产物，定位每处不一致。分别验证最小 core、完整标准库、借用检查和契约接入。保留独立 AnTT 复核路径，逐项记录平台差异和未覆盖能力。
+Use the [reference frontend](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/reference/README.md) for generation experiments. The upstream compiler handles borrow checking, contracts, and proof obligations. Review the following milestones independently.
 
-第二项已有[独立后端和运行时](README.md#arm64-backend)，支持嵌套整数结构体传返、部分枚举布局、函数指针和有限的泛型动态分派。标准库按包导入并分批翻译函数体，`make std-objects` 为可编译的入口生成机器码。AnTT 根据上游 facade 声明生成 C 接口，`make formal-antt` 对接上游 Stage 2 的带哈希符号。`make formal-arm64` 负责接收 Linux 编译器导出的列索引 MIR。后续还需要把同一份已验证 MIR 提交给生成器，校验输入与产物的对应关系。若参考和正式前端产出的 MIR 不同，正式前端产物作为发布输入，实验结果不能替代这一步。
+1. **Establish the Linux reference.** Pin the Linux x86-64 toolchain and follow the [upstream bootstrap procedure](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/README.md). Retain the standard library results, language tests, and verified MIR for development and cross-checking.
+2. **Separate host and target.** Remove assumptions about GNU tools, musl, Linux paths, and cache identities from the Darwin build. Define the ARM64 layout, calling convention, object format, linking, startup, threading, allocator, and AnTT interface. Test each in native programs.
+3. **Build the first Darwin compiler.** Add a Darwin cross-compilation target on a supported host. Implement the language features needed to compile the compiler, then link the native runtime and AnTT. The resulting compiler must start on an M1 Max. The restricted scalar C backend alone cannot build it.
+4. **Complete native self-hosting.** Rebuild the compiler on the Mac and compare two consecutive builds with identical settings. Investigate every difference. Check the minimal core, full standard library, borrow checker, and contract integration separately. Keep independent AnTT checks and document platform differences and coverage gaps.
 
-## 5. 第三阶段逐项替换算子
+The [ARM64 backend and runtime](README.md#arm64-backend) support nested integer aggregates, selected enum layouts, function pointers, and limited dynamic generic dispatch. `make std-objects` generates machine code for supported library entries. `make formal-antt` checks the hashed Stage 2 symbols. `make formal-arm64` and `make formal-pair` exercise binary MIR exported on Linux.
 
-每一行对应一个独立的替换单元。先加入测试构建，通过第 9 节后再切换生产调用。迁移后保留独立测试对照，删除已无调用方的生产实现。
+The next step is to feed the exact MIR covered by verification into the generator and trace each output back to its input. If the two frontends disagree, use the verified upstream compiler output for the release. Running the experimental frontend alone cannot establish this link.
 
-| 顺序 | 现有入口 | 必须保持的行为 | 能暴露错误的样例 |
-| --- | --- | --- | --- |
-| 1 | `qsa.h` | 稠密和稀疏掩码逐字节一致 | 行长 2047、2048、2049，整块和尾部交界 |
-| 2 | `metal_head.h` | 全词表最高分相同时取最小 ID | 跨 SIMD 组同分、最后一个 token 是最大值 |
-| 3 | `metal_attention.h` | KV 追加、扩容、原地写入与快照隔离 | 从 127 行跨过容量边界，旧快照继续分叉 |
-| 4 | `gdn.h` | 保留最后三行已接受的卷积历史 | 保留 1、2 行后污染拒绝区，保留至少 3 行时核对视图 |
-| 5 | `kv_int8.h` | 缩放因子、舍入和打包布局一致 | 零组、最小缩放、正负半步、每组首尾 |
-| 6 | `verify.h` | MoE 同概率优先选大 ID，保持输出次序和归一化 | 第 8 与第 9 名同分，FP16 舍入后形成同分 |
+## 5. Phase 3 operator migration
 
-先验证离散决策。逐项增加 FP16、FP32 和 SIMD 归约支持后再接入浮点路径。数学规格需要说明允许的输入范围、特殊值、累加顺序、舍入点和误差界。不能用通用浮点容差掩盖 token、专家 ID 或缓存地址的变化。
+Treat each row as an independent replacement. Introduce the candidate in a test build, then switch production calls after it passes [Section 9](#9-production-acceptance-and-rollback). Keep the independent test reference and remove the old production implementation once it has no callers.
 
-## 6. 第四阶段将推理状态交给 Rattle
+| Order | Gabbro entry point | Behavior to preserve | Cases that expose errors |
+| ---: | --- | --- | --- |
+| 1 | `qsa.h` | Dense and sparse masks match the reference byte for byte. | Row lengths 2,047, 2,048, and 2,049, plus transitions between complete blocks and tails |
+| 2 | `metal_head.h` | The smallest token ID wins a tie for the highest score across the vocabulary. | Ties across SIMD groups and a maximum at the final token |
+| 3 | `metal_attention.h` | KV appends, growth, and in-place writes preserve snapshot isolation. | Grow past the capacity boundary from 127 rows, then branch from an earlier snapshot. |
+| 4 | `gdn.h` | Retain the last three rows of accepted convolution history. | Corrupt rejected rows after keeping one or two rows. Check the view when keeping at least three. |
+| 5 | `kv_int8.h` | Scales, rounding, and packed layout match exactly. | All-zero groups, minimum scales, positive and negative half steps, and both ends of every group |
+| 6 | `verify.h` | MoE ties favor larger expert IDs. Preserve output order and normalization. | A tie between ranks eight and nine, and ties introduced by FP16 rounding |
 
-从 `decode.h::generate` 和 `model.h::Session::settle` 抽出纯状态转换，C++ 暂时按返回的更新计划操作已有缓冲区。第一版只在测试中比较新旧决策。生产切换后，同一份状态只能由一个实现决定如何提交。
+Validate discrete decisions first. Add floating-point paths as FP16, FP32, and SIMD reduction support becomes available. Specify the input range, special values, accumulation order, rounding points, and error bounds for each operation. Token choices, expert IDs, and cache addresses must match exactly even when a numerical tolerance applies to scores.
+
+## 6. Phase 4 inference state
+
+Extract pure state transitions from `decode.h::generate` and `model.h::Session::settle`. Initially, C++ applies the returned update plan to existing buffers, and tests compare old and new decisions. Once production switches, only one implementation may decide how to commit each piece of state.
 
 ```text
-已提交状态 S + 输入窗口 X
-          ↓
-候选验证 → 临时状态与检查点 → 目标模型决定保留 k 行
-          ↓                         ↓
-       出错或取消                 提交 X 的前 k 行
-          ↓                         ↓
-放弃未提交结果与失效快照       更新有效区间与已确认历史
+Committed state S and input window X
+    |
+    +-- Verify candidates using temporary state and checkpoints
+          |
+          +-- Error or cancellation
+          |     Discard uncommitted results and invalidate affected snapshots.
+          |
+          +-- Target model keeps k rows
+                Commit the first k rows of X.
+                Update visible ranges and confirmed history.
 ```
 
-核心验收式为 `Visible(Commit(Verify(S, X), k)) ≈ Visible(Serial(S, X[0:k]))`。串行基准从同一快照开始，固定分块和归约策略。可观察状态包括下一步 logits、后续分叉输出、有效历史和逻辑位置。空闲容量及已隔离的废弃字节可以不同。
+The central acceptance condition is
 
-- 输入窗口含当前 token 和最多 3 个候选。保留 `k` 个输入位置对应接受 `k-1` 个草稿。目标模型纠正的下一个 token 在下一轮作为输入。用 4 行窗口保留 2 行的例子检查逻辑位置增加 2、草稿接受数增加 1。
-- KV 和 QSA 只暴露已提交的行。GDN 恢复对应的 FP32 递推检查点和三行卷积历史。PLE、前两个 token、草稿进度、DFlash2 捕获和延迟补算分别对齐。
-- 区分已处理输入、已确认输出和已发送输出。采样随机数、惩罚计数、约束、思考预算与停止条件按已有语义前进。覆盖拒绝、EOS、长度上限和流式回调中途停止。
-- 保留完整前缀检查点。禁止通过裁短更长分支的 KV 来猜测循环状态。保留现有 packed KV、视觉与外部草稿的缓存限制，直到独立证明兼容。磁盘格式变化要换版本，旧文件不能被新布局误读。
-- 模拟命令失败、分配失败和取消。未完成的状态不能发布为快照。若原地写入已破坏可恢复状态，销毁该请求的会话，从有效检查点重新开始。此前已经发送的 token 不能重复发送。
+```text
+Visible(Commit(Verify(S, X), k)) ≈ Visible(Serial(S, X[0:k]))
+```
 
-穷举窗口宽度 1 至 4 的所有合法保留长度，跨过各个注意力分段和缓存扩容边界。每次提交后继续输入不同后缀，比较多步输出。分别覆盖普通解码、MTP、提示词查找和 DFlash2。验证有意改变拒绝行不会改变已确认状态。
+Both executions start from the same snapshot and use the same chunking and reduction policies. Compare next-step logits, output after branching, valid history, and logical positions. Unused capacity and unreachable discarded bytes may differ.
 
-## 7. 第五阶段迁移 Qwen4 和执行计划
+- **Count inputs and drafts separately.** A window contains the current token and up to three drafts. Keeping `k` input positions accepts `k - 1` drafts. A corrected token from the target model becomes input on the next iteration. Keeping two rows of a four-row window advances the position by two and the accepted draft count by one.
+- **Restore all dependent state.** Expose only committed KV and QSA rows. Restore the matching FP32 GDN recurrence checkpoint and three rows of convolution history. Align PLE, the previous two tokens, draft progress, DFlash2 captures, and deferred computation.
+- **Track delivery independently.** Distinguish processed inputs, confirmed outputs, and outputs already sent. Preserve the existing rules for random sampling, penalty counters, constraints, thinking budgets, and stopping. Cover rejection, EOS, length limits, and callbacks that stop a stream.
+- **Preserve complete prefix checkpoints.** Truncating a longer branch's KV cache cannot reconstruct recurrent state. Retain cache restrictions for packed KV, vision, and external drafts until compatibility has been established separately. Version disk layout changes and reject incompatible snapshots.
+- **Handle failures atomically.** Simulate command failures, allocation failures, and cancellation. Never publish incomplete state as a snapshot. If an in-place write destroys recoverable state, discard that request's session and restart from a valid checkpoint. Never send a token twice.
 
-1. **一个层。** 把张量形状、权重布局与前置条件写成 Rattle 定义。先包住已通过验证的生成算子和仍在使用的原生算子，再迁移一个 GDN 层和一个注意力层。逐点比较 HC、PLE、MoE、残差和层输出。
-2. **完整模型。** 扩展到 40 层，依次接入分块预填充、单步解码、2 至 4 行验证、草稿和完整词表输出。保留 LoRA、视觉输入与 ANE 现有适用范围。按层和 token 查找首个差异。
-3. **执行计划。** 先生成可审查的未融合计划，再逐项打开融合、复用和回放。计划描述权重版本、张量布局、窗口宽度、KV 格式与容量、注意力分段、稀疏路径和适配器兼容条件。每轮动态绑定 token、真实位置、有效长度和 PLE 输入。跨条件必须重新选择计划。
-4. **内存与同步。** 分开模型常量、会话状态、验证窗口、工作区和不可变快照。计划给出读写区间、最后一次使用和同步依赖。跨命令仍被读取、仍被快照引用或对调用者可见的缓冲区不可提前复用。
-5. **交付。** 在无开发工具链的干净环境加载发布包，验证两个模型格式、切换模型、热缓存、磁盘恢复、取消与服务重启。核对 CLI、API、流式输出和原有设置。记录构建工具、模型格式和算子产物版本。
+Exhaust every legal retained length for window widths one through four. Cross each attention partition and cache growth boundary. After every commit, continue with different suffixes and compare multiple steps. Cover ordinary decoding, MTP, prompt lookup, and DFlash2. Changing rejected rows must leave confirmed state unchanged.
 
-## 8. 第六阶段高性能算子和完整证明
+## 7. Phase 5 Qwen4 and execution plans
 
-性能优化按真实剖析结果排序。分别测预填充、单步解码、投机验证和长上下文，再决定先做量化投影、GEMM、GDN、稀疏注意力还是融合 MoE。每次只改变一个可归因的因素。新优化必须能与未优化计划在同一输入上比较。
+1. **Migrate one layer of each kind.** Define tensor shapes, weight layouts, and preconditions in Rattle. Wrap the validated generated operators and the native operators still in use. Migrate one GDN layer and one attention layer, comparing HC, PLE, MoE, residuals, and layer outputs at each boundary.
+2. **Expand to the full model.** Cover all 40 layers, chunked prefill, single-token decoding, verification windows of two to four rows, drafting, and full-vocabulary output. Preserve the supported configurations for LoRA, vision, and ANE. Locate the first divergence by layer and token.
+3. **Generate execution plans.** Start with an inspectable, unfused plan. Introduce fusion, reuse, and replay separately. Record the weight version, tensor layout, window width, KV format and capacity, attention partition, sparse path, and adapter compatibility. Bind tokens, actual positions, valid lengths, and PLE inputs on every iteration. Select a new plan when compatibility conditions change.
+4. **Manage memory and synchronization.** Separate model constants, session state, verification windows, workspaces, and immutable snapshots. Each plan describes read and write ranges, last use, and synchronization dependencies. Delay buffer reuse until outstanding commands, snapshots, and callers have released their references.
+5. **Validate the installed application.** Load both model formats in a clean environment without the development toolchain. Test model switching, warm caches, disk recovery, cancellation, and service restarts. Check the CLI, API, streaming behavior, and existing settings. Record the build tool, model format, and operator artifact versions.
 
-| 研究方向 | 最终需要交付的证据 |
+## 8. Phase 6 performance and backend proofs
+
+Profile prefill, single-token decoding, speculative verification, and long contexts separately. Use the measurements to prioritize quantized projections, GEMM, GDN, sparse attention, or fused MoE. Change one factor at a time and compare each optimization with the unoptimized plan on identical inputs.
+
+| Boundary | Evidence required |
 | --- | --- |
-| 源码到 MIR | 正式契约、借用检查、可复核证明项，公开仍需信任的前端部分 |
-| MIR 到 ARM64 | 定义 ARM64 与 Darwin ABI 语义，验证指令选择、寄存器分配、栈布局、重定位与调用边界。采用独立翻译验证或有证明的直接后端 |
-| MIR 到 Metal | 定义受限并行语义，证明索引覆盖、非原子写入互斥、屏障一致性、内存可见性和归约语义。每个优化单独验证 |
-| MSL 到设备执行 | 固定并记录 Apple 编译器、驱动与硬件，实测多设备。若要声称机器码级正确，另需可检查的最终指令语义与翻译证据 |
-| 整体推理 | 将单算子契约组合成层、完整前向、状态提交和快照恢复的性质，记录外部调用的假设 |
+| Source to MIR | Formal contracts, borrow checks, independently checkable proof terms, and a list of frontend components that still require trust |
+| MIR to ARM64 | Semantics for ARM64 and the Darwin ABI. Verify instruction selection, register allocation, stack layout, relocations, and calls using independent translation validation or a proved backend. |
+| MIR to Metal | Semantics for the supported parallel subset. Prove index coverage, disjoint non-atomic writes, consistent barrier participation, memory visibility, and reduction behavior. Verify each optimization separately. |
+| MSL to device execution | Record Apple compiler, driver, and hardware versions and test multiple devices. Machine-code correctness claims also require checkable semantics for the final instructions and evidence for the translation. |
+| End-to-end inference | Compose operator contracts into properties of layers, full forward passes, state commits, and snapshot restoration. Document assumptions about external calls. |
 
-[上游后端定理](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/refinement/README.md)建立在 x86-64 Linux 模型上。ARM64、Metal、外部调用和 Apple 私有 ANE 接口均需明确各自的证明边界。保留独立复核与长期研究任务。无法检查的环节列入可信假设，实机通过只计为测试证据。
+The [upstream backend theorem](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/compiler/backend/refinement/README.md) uses a Linux x86-64 model. Define separate proof boundaries for ARM64, Metal, external calls, and Apple's private ANE interfaces. Retain independent checks and track unresolved proof work. List anything that cannot be checked as a trusted assumption. Record successful hardware runs as test evidence.
 
-## 9. 每次生产替换的验收和回退
+## 9. Production acceptance and rollback
 
-### 正确性
+### Correctness
 
-- 对应的正式契约和反例均通过预期判定，来源、MIR、编译选项、绑定描述与最终产物可追溯。未支持的能力要明确报错。
-- 原生对照与候选分开构建。测试要证明实际执行了候选路径。独立 CPU、现有手写内核、生成版本和适用的 MLX 对照互相核验。
-- 离散结果与现有逐位检查保持精确。浮点误差规则在实验前按算子确定，已有逐位测试继续保留。随机采样固定随机数流验证决策，另测不同种子的分布。
-- 全链路运行 Gabbro [现有检查](https://github.com/Ryuchen/Gabbro/blob/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22/docs/TESTING.md)。模型按 oQ3e 与 oQ4e 分别验收。若现有脚本仅支持其中一种，补足对应测试并标明尚未验证的组合。
+- Verify the relevant contracts and check that counterexamples produce the expected outcomes. Trace each artifact to its source, MIR, compiler options, and binding description. Report unsupported features explicitly.
+- Build the native reference and candidate separately. Confirm that the candidate actually ran. Cross-check the independent CPU implementation, existing handwritten kernels, generated code, and an MLX reference where applicable.
+- Preserve exact discrete results and existing bitwise checks. Set operator-specific floating-point tolerances before testing. For random sampling, compare decisions with a fixed random stream and separately test distributions across seeds.
+- Run the [Gabbro test suite](https://github.com/Ryuchen/Gabbro/blob/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22/docs/TESTING.md) end to end. Validate oQ3e and oQ4e separately. If a script covers only one format, add the missing case and identify any combinations that remain untested.
+
+Run the standalone checks from Rattle-Metal.
 
 ```sh
-# Rattle-Metal
 make check
+```
 
-# Gabbro
+From the compatible Gabbro checkout, repeat the following command for each model format.
+
+```sh
 make check-all METAL_CPP=/path/to/metal-cpp MLX_SDK=/path/to/mlx-sdk MODEL=/path/to/model
 ```
 
-### 性能与容量
+### Performance and capacity
 
-在同一台 M1 Max 上对照 Gabbro 的 main、迁移前固定提交和候选提交。固定系统与编译器、权重、提示 token、输出长度、分块、采样、草稿、KV 格式、缓存条件和电源状态。基线与候选交替多轮运行，报告原始数据、中位数、尾延迟和波动范围。先测基线自身的波动并冻结允许的退化范围，再评估候选。
+Compare Gabbro's `main`, a pinned pre-migration revision, and the candidate on the same M1 Max. Hold the OS, compiler, weights, prompt tokens, output length, chunking, sampling, draft settings, KV format, cache conditions, and power state constant. Measure baseline variability and set acceptable regression limits before evaluating the candidate. Alternate runs and report raw measurements, medians, tail latency, and variability.
 
-| 场景 | 必测指标 |
+| Scenario | Required measurements |
 | --- | --- |
-| 冷启动、预热、前缀命中 | 加载时间、首 token 延迟、预填充吞吐、命中长度 |
-| 单步和投机生成 | 生成吞吐、每 token 延迟、验收率、每轮耗时、GPU 调度次数 |
-| 长上下文、快照分叉 | 峰值统一内存、工作区、磁盘读写、交换活动、能耗 |
+| Cold start, warm start, and prefix hit | Load time, time to first token, prefill throughput, and matched prefix length |
+| Single-token and speculative decoding | Generation throughput, latency per token, acceptance rate, time per iteration, and GPU dispatch count |
+| Long contexts and snapshot branches | Peak unified memory, workspace size, disk I/O, swap activity, and energy use |
 
-覆盖 128 行容量边界、2048 掩码切换、16384 预留路径、各注意力分段边界以及模型实际允许的最长上下文。262144 是代码上限，具体请求仍受模型与设置约束。推理测试和独立的合成边界测试分别报告。
+Cover the 128-row capacity boundary, the 2,048-token mask transition, the 16,384-position reservation path, each attention partition boundary, and the longest context the model allows. The code caps context length at 262,144. Model and request settings can impose lower limits. Report inference runs separately from synthetic boundary tests.
 
-### 回退
+### Rollback
 
-任何契约、结果、性能或兼容性检查失败都保留原生产路径。按单项提交切换，记录上一个可用构建及其缓存格式。已发布版本出现回归时回退对应构建，拒读不兼容快照。禁止在一次请求中途静默切换实现。工具链、算子和模型迁移分别发布，便于定位和撤回。
+Keep the existing production path if any contract, output, performance, or compatibility check fails. Switch one component per commit and record the last working build and cache format. If a release regresses, restore the corresponding build and reject incompatible snapshots. Never silently change implementations during a request. Release toolchain, operator, and model changes separately so each can be traced and reverted independently.
 
-## 10. 第一批工作单
+## 10. Initial work items
 
-| 顺序 | 仓库 | 交付物 | 完成标志 |
+| Order | Repository | Deliverable | Acceptance criterion |
 | --- | --- | --- | --- |
-| 01 | Rattle-Metal | 可重建的前端实验 | 空目录复现 QSA 乘加与扫描样例 |
-| 02 | Rattle-Metal | 结构化 MIR 和目标能力检查 | 正确解析 QSA 乘加，拒绝不支持的语义 |
-| 03 | Rattle-Metal | ARM64 标量生成和 C ABI | 在 M1 Max 原生调用，对照有效边界和溢出条件 |
-| 04 | Rattle-Metal | MSL 生成与绑定描述 | 同一份源码生成完整 QSA Mask，四路一致 |
-| 05 | Gabbro | 仅测试构建接入 QSA | 真实模型命中新实现，记录首个差异或等价证据 |
-| 并行 A | Rattle-Metal | 正式编译器对照和自举 | 对齐上游和本机的标准库与编译产物 |
-| 并行 B | Gabbro | 状态规格和回归基线 | 全部保留长度、分叉续算、取消和快照样例可回放 |
-| 并行 C | 两个仓库 | 数值、性能、版本基线 | 对齐 Metal 编译条件，冻结测试数据和性能判定规则 |
+| 01 | Rattle-Metal | Reproducible frontend experiment | Rebuild and run the QSA multiply-add and scan examples from an empty directory. |
+| 02 | Rattle-Metal | Structured MIR and target capability checks | Decode the QSA multiply-add correctly and reject unsupported semantics. |
+| 03 | Rattle-Metal | ARM64 scalar generation and C ABI | Invoke the function on an M1 Max and compare valid boundary cases and overflow behavior. |
+| 04 | Rattle-Metal | MSL generation and bindings | Generate the complete QSA mask from one source file and match all four implementations. |
+| 05 | Gabbro | QSA integration in a test build | Confirm that a real model runs the candidate and report the first difference or evidence of agreement. |
+| Parallel A | Rattle-Metal | Upstream compiler reference and bootstrap | Compare upstream and native standard library results and compiler artifacts. |
+| Parallel B | Gabbro | State specifications and regression baseline | Replay every retained length, branching continuation, cancellation, and snapshot case. |
+| Parallel C | Both | Numerical, performance, and version baselines | Align Metal compilation settings and fix the test inputs and performance criteria before comparison. |
 
-第一轮验收展示同一份 QSA 源码、两种生成产物、四路结果和真实调度记录。第二轮展示正式编译器验证过的 MIR 如何进入同一生成链。两轮均通过后评审首次生产替换。
+The first review covers one QSA source file, two generated artifacts, four sets of results, and a trace of actual dispatches. The second review follows verified MIR from the upstream compiler through the same generator. Review the first production replacement after both demonstrations pass.
