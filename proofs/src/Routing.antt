@@ -1,0 +1,17 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+
+-- Bits of a nonnegative finite binary16 probability, followed by the expert ID.
+abbrev pub key : ℕ → ℕ → ℕ
+key bits expert = (bits + 1) * 256 + expert
+
+pub ranked : (a b i j : ℕ) → i < 256 → a < b → key a i < key b j
+ranked a b i j valid higher = omega
+
+pub tie : (bits i j : ℕ) → i < j → key bits i < key bits j
+tie bits i j order = omega
+
+pub sentinel : (bits expert : ℕ)
+    → bits ≤ 15360
+    → expert < 256
+    → (0 < key bits expert) × (key bits expert < 4294967296)
+sentinel bits expert finite valid = (omega, omega)

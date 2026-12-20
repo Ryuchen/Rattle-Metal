@@ -1,0 +1,17 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+
+pub committed : (offset width keep : ℕ)
+    → 0 < keep
+    → keep ≤ width
+    → (offset + width - (width - keep) ≤ offset + keep)
+      × (offset + keep ≤ offset + width - (width - keep))
+      × (keep - 1 < width)
+committed offset width keep nonempty fits = (omega, omega, omega)
+
+-- Three history rows, each containing 2048 half4 vectors.
+pub accepted_only : (keep i : ℕ)
+    → keep ≤ 4
+    → i < 6144
+    → (i + keep * 2048 < 6144 + keep * 2048)
+      × (6144 ≤ i + keep * 2048 → i + keep * 2048 - 6144 < keep * 2048)
+accepted_only keep i width valid = (omega, λ h. omega)

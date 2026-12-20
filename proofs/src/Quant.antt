@@ -1,0 +1,21 @@
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+
+pub scale_slot : (i : ℕ) → i < 256 → (i < (128 + i / 32) * 2) × ((128 + i / 32) * 2 + 1 < 272)
+scale_slot i valid = (omega, omega)
+
+pub group : (i : ℕ) → i < 256 → (i / 32 * 32 ≤ i) × (i < (i / 32 + 1) * 32) × (i / 32 < 8)
+group i valid = (omega, omega, omega)
+
+pub magnitude : (rounded : ℕ) → min rounded 127 < 128
+magnitude rounded = omega
+
+-- The input magnitude is in half steps. Each group of four half steps repeats the tie parity.
+abbrev pub nearest : ℕ → ℕ
+nearest x = (x + 1) / 4 + (x + 2) / 4
+
+pub half_step_error :
+    (x : ℕ) → x ≤ 254 → (x ≤ 2 * nearest x + 1) × (2 * nearest x ≤ x + 1) × (nearest x ≤ 127)
+half_step_error x valid = (omega, omega, omega)
+
+pub tie_even : (x : ℕ) → 0 < x % 2 → nearest x % 2 ≤ 0
+tie_even x odd = omega

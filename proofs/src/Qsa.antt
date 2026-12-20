@@ -1,0 +1,23 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+
+-- A selected four-token block must be complete in this row.
+pub block_write : (limit stride block lane : ℕ)
+    → limit ≤ stride
+    → block < limit / 4
+    → lane < 4
+    → (block * 4 + lane < limit) × (block * 4 + lane < stride)
+block_write limit stride block lane room full valid = (omega, omega)
+
+-- The final partial block starts after every complete block.
+pub tail_write : (limit stride lane : ℕ)
+    → limit ≤ stride
+    → lane < limit % 4
+    → (limit / 4 * 4 ≤ limit - 1 - lane) × (limit - 1 - lane < limit) × (limit - 1 - lane < stride)
+tail_write limit stride lane room active = (omega, omega, omega)
+
+pub disjoint : (limit block col lane : ℕ)
+    → block < limit / 4
+    → col < 4
+    → lane < limit % 4
+    → block * 4 + col < limit - 1 - lane
+disjoint limit block col lane full valid active = omega

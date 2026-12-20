@@ -1,0 +1,17 @@
+Rattle-Metal
+
+metal/operators.metal incorporates code from Ryuchen/Gabbro under Apache-2.0.
+Source: https://github.com/Ryuchen/Gabbro/tree/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22/src/gabbro/cpp
+Fragments are extracted from qsa.h, metal_head.h, verify.h, metal_attention.h,
+kv_int8.h and gdn.h. The C++ string wrappers were removed, shader fragments
+were joined and indentation was normalized. The routing code was adapted
+by Gabbro from oMLX qwen35_moe_router.py.
+
+oMLX
+Copyright 2025 oMLX contributors
+
+AnTT is built separately from https://github.com/anthropics/rattle.
+Copyright 2026 Anthropic PBC
+See .local/rattle/antt/LICENSE and .local/rattle/antt/NOTICE.md for its terms
+and third-party notices. Tool binaries and their sources are local build
+artifacts and are not distributed in this repository.

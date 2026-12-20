@@ -1,0 +1,22 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+
+pub appended_row : (start count capacity row : ℕ)
+    → start + count ≤ capacity
+    → start ≤ row
+    → row < start + count
+    → (row < capacity) × (row - start < count)
+appended_row start count capacity row fits lower upper = (omega, omega)
+
+pub fp16_span : (row capacity col : ℕ)
+    → row < capacity
+    → capacity ≤ 262144
+    → col < 256
+    → (row * 256 + col < capacity * 256) × (capacity * 256 * 2 < 4294967296)
+fp16_span row capacity col valid fits lane = (omega, omega)
+
+pub packed_span : (row capacity col : ℕ)
+    → row < capacity
+    → capacity ≤ 262144
+    → col < 136
+    → (row * 136 + col < capacity * 136) × (capacity * 136 * 2 < 4294967296)
+packed_span row capacity col valid fits lane = (omega, omega)

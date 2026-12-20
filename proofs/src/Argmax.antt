@@ -1,0 +1,15 @@
+from Prim.Native.Nat use max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+
+-- The score is an order-preserving rank of a finite logit.
+abbrev pub key : ℕ → ℕ → ℕ
+key score token = score * 248320 + (248319 - token)
+
+pub higher_score : (a b i j : ℕ) → a < b → key a i < key b j
+higher_score a b i j h = omega
+
+pub first_wins : (score i j : ℕ) → i < j → j < 248320 → key score j < key score i
+first_wins score i j first valid = omega
+
+pub regroup :
+    (a b c : ℕ) → (max (max a b) c ≤ max a (max b c)) × (max a (max b c) ≤ max (max a b) c)
+regroup a b c = (omega, omega)
