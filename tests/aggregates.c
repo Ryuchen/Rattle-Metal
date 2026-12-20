@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stdio.h>
 
+typedef struct { uint8_t tag; const uint32_t *value; } Nullable;
+extern const uint32_t *rattle_as_raw(const uint32_t*);
+extern Nullable rattle_nullable(const uint32_t*, bool);
+extern bool rattle_has_pointer(const Nullable*);
 typedef struct { uint32_t row, col; } Point;
 typedef struct { uint8_t first; uint32_t second; } BorrowedPair;
 extern BorrowedPair rattle_borrow_pair(const BorrowedPair*);
@@ -42,6 +46,7 @@ extern bool rattle_flag_or(uint8_t, bool);
 
 extern int64_t rattle_widen_signed(int8_t);
 extern uint32_t rattle_invoke_or(uint32_t (*callback)(uint32_t), uint32_t);
+extern uint32_t rattle_sum_after_call(uint32_t (*callback)(uint32_t), const Point*);
 static uint32_t add_two(uint32_t n) { return n + 2; }
 
 typedef struct { uint32_t tag; Point payload; } MaybePoint;
@@ -95,6 +100,7 @@ int main(void) {
     assert(rattle_widen_signed(-128) == -128);
     assert(rattle_invoke_or(NULL, 19) == 19);
     assert(rattle_invoke_or(add_two, 19) == 21);
+    assert(rattle_sum_after_call(add_two, &(Point){17, 23}) == 42);
     Span span = {3, {11, 31}, UINTPTR_MAX};
     assert(rattle_select(11, 31, 9) == 11);
     assert(rattle_select(11, 31, 10) == 31);
@@ -130,5 +136,10 @@ int main(void) {
     assert(rattle_maybe_flag(true, false) == 2);
     assert(!rattle_flag_or(0, true) && rattle_flag_or(1, false));
     assert(!rattle_flag_or(2, false) && rattle_flag_or(2, true));
+    const uint32_t number = 31;
+    assert(rattle_as_raw(&number) == &number);
+    Nullable some = rattle_nullable(NULL, true), absent_ptr = rattle_nullable(NULL, false);
+    assert(some.tag == 1 && !some.value && rattle_has_pointer(&some));
+    assert(absent_ptr.tag == 0 && !rattle_has_pointer(&absent_ptr));
     puts("PASS Darwin aggregates, enum tags, alignment and generic callbacks");
 }

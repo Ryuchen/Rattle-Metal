@@ -16,6 +16,11 @@ bindings in compiler/group.py adapt Gabbro model.h, weights.h, gdn.h and
 attention_ops.h (Apache-2.0).
 Source: https://github.com/Ryuchen/Gabbro/tree/c0973430b98b05a6a06f4a8a1ae5f8275bcb4dfa/src/gabbro/cpp
 
+layers/draft.rt, layers/graph_action.rt, layers/partitions.rt and
+layers/verification_depth.rt adapt model.h and metal_attention.h from
+Gabbro (Apache-2.0).
+Source: https://github.com/Ryuchen/Gabbro/tree/b7ccdb4d1afc3bf945f2ccce6359b867e07b674d/src/gabbro/cpp
+
 kernels/tiles/*.rt and compiler/tiles.py adapt prompt_gemm.h, gdn_prompt.h
 and indexed_attention.h from Gabbro (Apache-2.0). The GDN update follows
 the eight-row solve and FP32 reduction order in MLX gated_delta_update.h.

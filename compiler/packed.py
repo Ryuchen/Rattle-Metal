@@ -90,7 +90,7 @@ class Reader:
         if tag == 9:
             return f"g{self.count()}"
         if tag == 4:
-            return "raw_pointer"
+            return "raw"
         if tag in (0, 1, 2, 3, 5):
             return {0: "unit", 1: "bool", 2: "usize", 3: "isize", 5: "ptr"}[tag]
         if tag == 7 and self.number() == 0:

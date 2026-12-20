@@ -6,6 +6,48 @@ static unsigned convolution, checkpoint, next_state, kv_writes;
 
 static unsigned visits, taps, submissions, conv_rows, delta_rows, ple_rows;
 extern "C" {
+unsigned rattle_partitions(unsigned);
+unsigned rattle_verification_depth(unsigned, unsigned);
+unsigned rattle_graph_action(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_layer_ready() { return 1; }
+unsigned rattle_graph_ready() { return 1; }
+unsigned rattle_graph_capacity() { return 4096; }
+unsigned rattle_graph_parts() { return 128; }
+unsigned rattle_graph_sparse() { return 0; }
+unsigned rattle_eager() { return 0; }
+unsigned rattle_reuse() { return 1; }
+unsigned rattle_capture(unsigned parts, unsigned sparse) { return parts + sparse; }
+
+unsigned rattle_draft(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_draft_input(unsigned prompt) { return 1 + prompt; }
+unsigned rattle_draft_mixer(unsigned h, unsigned mlp, unsigned planned) {
+    return h + 10 * mlp + 100 * planned;
+}
+unsigned rattle_projected_attention(unsigned mixed) {
+    assert(mixed == 101 || mixed == 102);
+    return 1;
+}
+unsigned rattle_prompt_residual(unsigned h, unsigned mixed) {
+    assert(mixed == h);
+    return h + 10;
+}
+unsigned rattle_fused_draft(unsigned mixed) {
+    assert(mixed == 112 || mixed == 113);
+    return 20;
+}
+unsigned rattle_draft_moe(unsigned mixed, unsigned shared) {
+    assert(mixed == 21 || mixed == 22 || (mixed == 112 && shared));
+    return shared ? 30 : 40;
+}
+unsigned rattle_draft_residual(unsigned h, unsigned branch, unsigned mixed) {
+    assert(mixed == h + (branch == 1 ? 100 : 110));
+    return h + branch;
+}
+unsigned rattle_draft_write(unsigned h, unsigned branch, unsigned mixed) {
+    assert(mixed == h + 10);
+    return h + branch;
+}
+
 unsigned rattle_layout(unsigned);
 unsigned rattle_mix_layout(unsigned, unsigned);
 unsigned rattle_gemm_layout(unsigned, unsigned, unsigned, unsigned);
@@ -134,6 +176,27 @@ void rattle_finish() { ++finished; }
 }
 
 int main() {
+    assert(rattle_draft(4, 12, 16, 0, 0, 0) == 23);
+    assert(rattle_draft(1, 16, 16, 0, 0, 0) == 22);
+    assert(rattle_draft(1, 16, 16, 0, 0, 1) == 32);
+    assert(rattle_draft(3, 12, 16, 0, 0, 0) == 52);
+    assert(rattle_draft(5, 16, 16, 0, 0, 1) == 41);
+    assert(rattle_draft(1, 16, 16, 1, 0, 0) == 51);
+    assert(rattle_draft(1, 16, 16, 0, 1, 0) == 51);
+    assert(rattle_graph_action(1, 0, 0, 0, 4096, 2051) == 1);
+    assert(rattle_graph_action(1, 0, 0, 0, 4096, 2052) == 129);
+    assert(rattle_graph_action(1, 0, 0, 0, 4096, 1024) == 64);
+    assert(rattle_graph_action(1, 0, 0, 0, 4224, 2051) == 128);
+    assert(rattle_graph_action(1, 0, 0, 0, 4096, 4097) == 0);
+    assert(rattle_graph_action(1, 0, 0, 0, 4095, 2051) == 0);
+    assert(rattle_graph_action(1, 1, 0, 0, 4096, 2051) == 0);
+    assert(rattle_partitions(1023) == 0 && rattle_partitions(1024) == 64);
+    assert(rattle_partitions(8193) == 256 && rattle_partitions(32769) == 512);
+    assert(rattle_partitions(65537) == 1024);
+    assert(rattle_verification_depth(1023, 3) == 0);
+    assert(rattle_verification_depth(8190, 3) == 1);
+    assert(rattle_verification_depth(65536, 3) == 3);
+    puts("PASS ARM64 MTP draft, graph reuse and verification partitions");
     assert(rattle_mix_layout(1, 0) == 2064);
     assert(rattle_mix_layout(1, 1) == 2068);
     assert(rattle_mix_layout(2, 0) == 4032);

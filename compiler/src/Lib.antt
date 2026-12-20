@@ -36,6 +36,7 @@ ty Mir.bool = "bool"
 ty (Mir.float Format.binary32) = "f32"
 ty Mir.usize = "usize"
 ty Mir.unit = "unit"
+ty Mir.raw_pointer = "raw"
 ty Mir.non_null = "ptr"
 ty (Mir.generic n) = "g" ++ num n
 ty _ = "unsupported"

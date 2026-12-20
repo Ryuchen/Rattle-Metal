@@ -9,6 +9,7 @@ from packed import decode
 from scalar import ROOT, lower
 from specialize import (
     MAX_SLOTS,
+    POINTERS,
     SCALARS,
     WIDTH,
     Aggregate,
@@ -216,11 +217,22 @@ def assembly(fn: Function, signatures: dict) -> str:
             emit("csel x11, x10, x11, eq")
         emit("mov x9, x11")
 
-    def pointer(base, offset):
-        get(base, 0, "ptr")
+    def load_address(base, offset):
+        source = get(base, 0)
+        if source not in POINTERS:
+            raise ValueError("expected pointer address")
         if offset:
             get("usize_" + offset[0], 9)
             emit("add x0, x0, x9")
+        return source
+
+    def put_pointer(dst, source, reg):
+        target = at(fn.locals, dst)
+        if target not in POINTERS:
+            raise ValueError("expected pointer destination")
+        if source == "raw" and target == "ptr":
+            emit(f"cbz x{reg}, " + trap)
+        put(dst, target, reg)
 
     def transfer(index, kind, position, *, outgoing, result=False, borrowed=False):
         check_local(index, kind)
@@ -338,7 +350,7 @@ def assembly(fn: Function, signatures: dict) -> str:
             emit("cbz w9, " + jump(0, True))
         elif op == "case":
             kind = get(args[0], 9)
-            if kind not in SCALARS - {"ptr"}:
+            if kind not in SCALARS - POINTERS:
                 raise ValueError("invalid switch operand")
             branches.append(label)
             branch(label + "_else", True)
@@ -376,8 +388,7 @@ def assembly(fn: Function, signatures: dict) -> str:
             put(dst, "ptr", 0)
         elif op == "address":
             dst, base, *offset = args
-            pointer(base, offset)
-            put(dst, "ptr", 0)
+            put_pointer(dst, load_address(base, offset), 0)
         elif op in ("store", "load"):
             store = op == "store"
             if store:
@@ -385,7 +396,7 @@ def assembly(fn: Function, signatures: dict) -> str:
             else:
                 dst, ptr, kind, *offset = args
             if ptr not in storage:
-                pointer("v" + ptr, offset)
+                load_address("v" + ptr, offset)
                 if kind in SCALARS:
                     if store:
                         get(value, 9, kind)
@@ -420,7 +431,12 @@ def assembly(fn: Function, signatures: dict) -> str:
                     emit(f"ldr {register(kind, 9)}, {address}")
                 put(dst, kind)
         elif op == "set":
-            put(args[0], get(args[1], 9))
+            dst, operand = args
+            source = get(operand, 9)
+            if source in POINTERS:
+                put_pointer(dst, source, 9)
+            else:
+                put(dst, source)
         elif op in ("cast", "truncate", "widen", "byte", "flag"):
             if op in ("cast", "truncate"):
                 dst, source, target, operand = args
@@ -431,10 +447,8 @@ def assembly(fn: Function, signatures: dict) -> str:
                     "byte": ("u32", "u8"),
                     "flag": ("bool", "u32"),
                 }[op]
-            if source not in SCALARS - {"ptr"} or target not in SCALARS - {
-                "bool",
-                "ptr",
-            }:
+            numeric = SCALARS - POINTERS
+            if source not in numeric or target not in numeric - {"bool"}:
                 raise ValueError(f"unsupported conversion {source} to {target}")
             get(operand, 9, source)
             signed = source.startswith("i")

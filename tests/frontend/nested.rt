@@ -128,3 +128,21 @@ pub fn read_borrowed(value: &Mixed) -> u32 {
         Mixed::Empty => 0,
     }
 }
+
+pub enum Nullable { Absent, Present(*const u32) }
+pub fn as_raw(x: &u32) -> *const u32 { x as *const u32 }
+pub fn nullable(p: *const u32, present: bool) -> Nullable {
+    if present { return Nullable::Present(p); }
+    Nullable::Absent
+}
+pub fn has_pointer(x: &Nullable) -> bool {
+    match x {
+        Nullable::Absent => false,
+        Nullable::Present(_) => true,
+    }
+}
+
+pub fn sum_after_call(f: fn(u32) -> u32, p: &Point<u32>) -> u32 {
+    let result = f(p.row);
+    result + p.col
+}

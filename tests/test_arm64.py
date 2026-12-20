@@ -96,6 +96,32 @@ class Native(unittest.TestCase):
             self.assertIn(b"checksum mismatch", failed.stderr)
             self.assertEqual(target.read_bytes(), before)
 
+    def test_packed_pointer(self):
+        # Copy a raw pointer through a non-null local before returning it.
+        body = sequence(bytes.fromhex("0001000000"), bytes.fromhex("0d0001"))
+        function = (
+            bytes(2) + sequence(b"\x04") + b"\x05" + sequence(b"\x05") + b"\0" + body
+        )
+        unit = b"\1" + item(1, b"nonnull", function) + bytes(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "pointer.mir")
+            source.write_bytes(HEADER + unit + checksum(unit))
+            obj = Path(tmp, "pointer.o")
+            subprocess.run([*DRIVER, "-c", source, "-o", obj], check=True)
+            main = Path(tmp, "main.c")
+            main.write_text(
+                "extern void *rattle_nonnull(void *);\n"
+                "int main(int argc, char **argv) {\n"
+                "    return rattle_nonnull(argc == 1 ? argv : 0) != argv;\n"
+                "}\n"
+            )
+            exe = Path(tmp, "check")
+            subprocess.run(["xcrun", "clang", main, obj, "-o", exe], check=True)
+            subprocess.run([exe], check=True)
+            self.assertEqual(
+                subprocess.run([exe, "null"], check=False).returncode, -signal.SIGTRAP
+            )
+
     def test_packed_branch(self):
         # min(a, b) assigns v3 on each incoming path before returning it.
         def minimum(other):

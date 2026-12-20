@@ -1,0 +1,33 @@
+unsafe extern "Rattle" {
+    safe fn partitions(len: u32) -> u32;
+    safe fn layer_ready() -> u32;
+    safe fn graph_ready() -> u32;
+    safe fn graph_capacity() -> u32;
+    safe fn graph_parts() -> u32;
+    safe fn graph_sparse() -> u32;
+    safe fn eager() -> u32;
+    safe fn capture(parts: u32, sparse: u32) -> u32;
+    safe fn reuse() -> u32;
+}
+
+pub fn graph_action(decode: u32, flash: u32, multimodal: u32, adapted: u32,
+                    capacity: u32, end: u32) -> u32 {
+    if decode == 0 { return eager(); }
+    if flash == 1 { return eager(); }
+    if multimodal == 1 { return eager(); }
+    if adapted == 1 { return eager(); }
+    if capacity < end { return eager(); }
+    if capacity % 128 != 0 { return eager(); }
+    if layer_ready() == 0 { return eager(); }
+    let parts = partitions(end);
+    let mut sparse = 0;
+    if end / 4 > 512 { sparse = 1; }
+    if graph_ready() == 1 {
+        if graph_capacity() == capacity {
+            if graph_parts() == parts {
+                if graph_sparse() == sparse { return reuse(); }
+            }
+        }
+    }
+    capture(parts, sparse)
+}

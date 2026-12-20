@@ -10,6 +10,9 @@ extern bool rattle_item_177(uint32_t);
 extern bool rattle_item_206(uint8_t);
 extern uint8_t rattle_item_212(uint8_t);
 extern uint8_t rattle_item_213(uint8_t, uint8_t);
+typedef struct { uint64_t secs; uint32_t nanos; } Duration;
+extern uint32_t rattle_item_1386(const Duration*);
+extern uint32_t rattle_item_1387(const Duration*);
 extern uint8_t rattle_item_17234(const uint8_t*);
 
 int main(void) {
@@ -24,5 +27,8 @@ int main(void) {
             assert(rattle_item_213(i, j) == (i == 1 ? j : i));
         }
     }
-    puts("PASS cached core char and Ordering bodies on Darwin");
+    Duration elapsed = {UINT64_C(0x100000001), 987654321};
+    assert(rattle_item_1386(&elapsed) == 987);
+    assert(rattle_item_1387(&elapsed) == 987654);
+    puts("PASS cached core char, Ordering and Duration bodies on Darwin");
 }

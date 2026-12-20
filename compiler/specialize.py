@@ -14,6 +14,7 @@ WIDTH = {
     "u16": 16,
     "u64": 64,
     "ptr": 64,
+    "raw": 64,
     "u32": 32,
     "i8": 8,
     "i16": 16,
@@ -24,6 +25,7 @@ WIDTH = {
     "unit": 0,
 }
 SCALARS = set(WIDTH) - {"unit"}
+POINTERS = {"ptr", "raw"}
 
 
 @dataclass
@@ -414,7 +416,7 @@ def specialize(
         addressed.update(
             step[2][1:]
             for step in fn.steps
-            if step[0] == "address" and step[2].startswith("v")
+            if step[0] in ("address", "view") and step[2].startswith("v")
         )
         steps = []
 
@@ -646,10 +648,16 @@ def specialize(
                     steps.append(
                         ("store", addr, ty, reg) if store else ("load", reg, addr, ty)
                     )
+            elif op == "view":
+                dst, base, _ = parts
+                steps.append(("address", dst, base))
             elif op == "set" and parts[1].startswith("v"):
                 dst, value = parts
                 kind = at(locals_, value[1:])
-                assign(dst, kind, values(value, kind))
+                if kind in POINTERS and at(locals_, dst) in POINTERS:
+                    steps.append(("set", dst, value))
+                else:
+                    assign(dst, kind, values(value, kind))
             else:
                 steps.append((op, *parts))
         if storage:

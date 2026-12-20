@@ -1,0 +1,37 @@
+unsafe extern "Rattle" {
+    safe fn draft_input(prompt: u32) -> u32;
+    safe fn draft_mixer(h: u32, mlp: u32, planned: u32) -> u32;
+    safe fn projected_attention(mixed: u32) -> u32;
+    safe fn prompt_residual(h: u32, mixed: u32) -> u32;
+    safe fn fused_draft(mixed: u32) -> u32;
+    safe fn draft_moe(mixed: u32, shared: u32) -> u32;
+    safe fn draft_residual(h: u32, branch: u32, mixed: u32) -> u32;
+    safe fn draft_write(h: u32, branch: u32, mixed: u32) -> u32;
+}
+
+pub fn draft(width: u32, start: u32, prompt_length: u32, multimodal: u32,
+             adapted: u32, shared: u32) -> u32 {
+    let mut prompt = 0;
+    if start < prompt_length { prompt = 1; }
+    let mut planned = 0;
+    if multimodal == 0 {
+        if adapted == 0 {
+            if width <= 4 {
+                if start + width >= prompt_length { planned = 1; }
+            }
+        }
+    }
+    let mut h = draft_input(prompt);
+    let attn = draft_mixer(h, 0, planned);
+    if planned == 1 {
+        h = draft_residual(h, projected_attention(attn), attn);
+    } else {
+        h = prompt_residual(h, attn);
+    }
+    let mlp = draft_mixer(h, 1, planned);
+    if planned == 1 {
+        if shared == 0 { return draft_residual(h, fused_draft(mlp), mlp); }
+        return draft_residual(h, draft_moe(mlp, shared), mlp);
+    }
+    draft_write(h, draft_moe(mlp, shared), mlp)
+}
