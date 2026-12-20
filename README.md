@@ -1,5 +1,7 @@
 # Rattle-Metal
 
+An independent, experimental port of [Rattle](https://github.com/anthropics/rattle) to Apple Silicon. Generate Metal kernels from a subset of Rattle, compare CPU and GPU results, and compile selected MIR functions to ARM64 Mach-O. The quick start below needs no model weights or Gabbro checkout. Use trusted inputs only. Native Darwin self-hosting and full standard library code generation are still in progress.
+
 在 Apple Silicon 上开发和验证 Metal 算子。用 Rattle 的 [AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt) 检查手写的整数性质和受限的 `.rt` 后置条件。QSA 的可见性判断、候选块扫描、列循环和缓冲区绑定从同一份源码生成，在 ARM64 和真实 GPU 上逐元素对照。
 
 [实施路线](ROADMAP.md)涵盖原生编译器移植、算子生成、Gabbro 状态与模型迁移，以及各阶段的验收条件。
@@ -124,6 +126,18 @@ make offline
 - `make formal-antt ANTT_SHIMS=/path/to/build/stage2/antt.shims` 从同一提交的 Linux 自举结果中读取正式符号，用 Rust 编译这份源码，核对 125 个函数和 16 个析构入口的签名及带哈希的 Mach-O 符号。C 端通过生成的头文件直接调用正式函数，执行接口导出、导入和求值，再调用 ARM64 的 `block_col`。正式析构入口读取句柄的地址，C 调用方仍传入要释放的句柄，头文件负责取址。只传入自己构建或信任的文件。
 
 [上游正式自举](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)以支持 AVX2 的 Linux x86-64 为基线，构建需要 32 GiB 内存。Mac 端现有的 [ARM64 后端](compiler/arm64.py) 是独立工具。仍需覆盖编译器自身用到的其余布局、泛型约束、标准库函数体和系统接口，再在 Darwin 上连续自举两轮。
+
+#### 标准库对照结果
+
+固定上游提交 `3237c149`，在 M1 Max 上处理了七个包的全部 31,672 个条目。macOS 使用 232 个批次，Linux 使用 938 个批次。两端的 27,488 个 MIR 定义和 146 条跳过记录逐项一致。`make bootstrap-bodies` 要求零跳过，因此处理完最后一批后返回非零。`make compare-std` 独立检查结果与 Linux 是否一致。
+
+| 参与机器码生成的函数 | 数量 |
+| --- | ---: |
+| 生成 ARM64 入口 | 1,112 |
+| 泛型模板，按调用实例化 | 7,179 |
+| 当前后端无法编译 | 9,164 |
+
+这三类合计 17,455 个函数。其余定义包括类型、实现和静态数据。主要限制包括隐式枚举布局、空聚合类型和部分 MIR 表达式。`make std-objects` 校验对象文件的导出集合，并抽测六个函数的实际行为。其他入口尚未逐一运行。
 
 #### 从 MIR 生成本机程序
 
