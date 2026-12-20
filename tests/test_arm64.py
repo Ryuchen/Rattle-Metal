@@ -83,6 +83,96 @@ class Native(unittest.TestCase):
             self.assertNotEqual(error.returncode, 0)
             self.assertIn(b"read before assignment: v3", error.stderr)
 
+    def test_generic_struct(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp, "pair")
+            subprocess.run(
+                [
+                    *DRIVER,
+                    "--entry",
+                    "pair_sum",
+                    "tests/frontend/pair.rt",
+                    "-o",
+                    target,
+                ],
+                check=True,
+            )
+            self.assertEqual(subprocess.check_output([target, "31", "11"]), b"42\n")
+            self.assertEqual(subprocess.check_output([target, "11", "31"]), b"11\n")
+            names = subprocess.check_output(
+                ["xcrun", "nm", "-gj", target], text=True
+            ).splitlines()
+            self.assertEqual(
+                sorted(name for name in names if name.startswith("_rattle_identity")),
+                ["_rattle_identity__u32", "_rattle_identity__usize"],
+            )
+
+    def test_packed_struct(self):
+        def sequence(*items):
+            data = b"".join(items)
+            return bytes([len(items) + 1]) + len(data).to_bytes(4, "little") + data
+
+        def item(ident, name, data):
+            return (
+                ident.to_bytes(8, "little")
+                + bytes([len(name)])
+                + name
+                + len(data).to_bytes(4, "little")
+                + data
+            )
+
+        u32 = bytes.fromhex("0602")
+        t = bytes.fromhex("0900")
+        pair = bytes.fromhex("0901")
+        declaration = (
+            b"\x00\x01\x00"
+            + sequence(sequence(t, t))
+            + bytes(3)
+            + (1).to_bytes(8, "little")
+            + bytes(2)
+        )
+        identity = (
+            b"\x01\x00" + sequence(t) + t + bytes(2) + sequence(bytes.fromhex("0d0000"))
+        )
+        terms = sequence(
+            b"\0" + u32, b"\x04" + (3).to_bytes(8, "little") + sequence(b"\0")
+        )
+        # Construct Pair<u32>, extract the second field and pass it to identity<u32>.
+        body = sequence(
+            bytes.fromhex("00020a090100") + sequence(b"\0\0", b"\0\1"),
+            bytes.fromhex("00030b00020001"),
+            bytes.fromhex("040400")
+            + (2).to_bytes(8, "little")
+            + sequence(b"\0\0")
+            + sequence(b"\0\3"),
+            bytes.fromhex("0d0004"),
+        )
+        main = (
+            b"\0"
+            + terms
+            + sequence(u32, u32)
+            + u32
+            + sequence(pair, u32, u32)
+            + b"\0"
+            + body
+        )
+        unit = (
+            b"\2"
+            + item(1, b"second", main)
+            + item(2, b"identity", identity)
+            + b"\1"
+            + item(3, b"Pair", declaration)
+            + b"\0"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "second.mir")
+            target = Path(tmp, "second")
+            source.write_bytes(HEADER + unit + checksum(unit))
+            subprocess.run(
+                [*DRIVER, "--entry", "second", source, "-o", target], check=True
+            )
+            self.assertEqual(subprocess.check_output([target, "11", "31"]), b"31\n")
+
     def test_darwin(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp, "probe")

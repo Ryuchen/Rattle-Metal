@@ -21,7 +21,7 @@
 | `make group` | 编译并运行单内核 Top-512 掩码和 FP16 输入、FP32 累加的点积 |
 | `make generated` | 在同一套 CPU 用例上核对旧版和生成版 Argmax、KV、INT8 KV、GDN 历史及 MoE 路由 |
 | `make state-check` | 把五个 MTP 状态函数合成 Mach-O 对象，和生成的 C++ 逐项对照，覆盖 1 至 4 行接受组合、重置、快照和停止条件 |
-| `make arm64` | 检查标量 MIR 解码、原生可执行文件、跨对象调用、内存映射和线程隔离 |
+| `make arm64` | 检查 MIR 解码、泛型实例化、局部结构体读写、原生可执行文件、跨对象调用、内存映射和线程隔离 |
 | `make headers` | 生成供 Gabbro 使用的六个 Metal 源码头和一个状态头 |
 | `make verify-header` | 从 `.rt` 重新生成头文件，与同级 Gabbro 使用的版本逐字节比较 |
 | `make benchmark` | 在同级 Gabbro 上交替测量旧版两次调度和新版单次调度的 GPU 耗时 |
@@ -101,22 +101,26 @@ make offline
 
 日常生成用 [Darwin 目标](compiler/Darwin.antt) 和临时挂载的参考前端。指针为 64 位，小端，最大整数对齐 16 字节，页大小 16 KiB。参考前端负责描述目标布局。独立的 [Darwin 运行时](runtime/darwin.c) 负责页大小、标准输出和匿名映射，每个线程同时持有至多一块临时内存，必须在本线程退出前显式释放。原始上游文件保持不变。
 
-在已安装 AnTT 的机器上先运行 `make setup-bootstrap` 补齐固定提交的源码。以下两项开销较大，独立于默认检查。
+在已安装 AnTT 的机器上先运行 `make setup-bootstrap` 补齐固定提交的源码。以下检查开销较大，独立于默认检查。
 
 - `make bootstrap-inputs` 用 macOS 自带 Bash 和 BSD 工具执行上游源码生成步骤，构建 ABI 表、逻辑摘要和编译器源码摘要，检查 `.build/bootstrap/bootstrap.crates` 中的依赖顺序。这些输入对应上游 Linux x86-64 基线。
 - `make bootstrap-core` 用原生 AnTT 执行上游 Stage 0 的解析、命名和声明处理，将完整 `library/core/src` 的名称和类型交给参考前端，逐个比较 `kernels/` 和 `state/` 与日常最小 core 导出的 `scalar-v4`。该检查不编译 core 的全部函数体。建议与模型回归串行执行。
+- `make bootstrap-std` 按上游清单依次处理 core、os、access、global、alloc、heap、std 的源码、导入和声明。随后从上游声明表按完整路径提取 [one_fewer](.local/rattle/rattle/library/std/src/collections/btree_map/raw.rt)，将函数体编译成 ARM64 对象，在 C 调用方验证 0、1 和最大 `usize`。这一步只对选取的函数体生成机器码。上游参考前端允许保留部分无法翻译的声明名，全部包完成解析不代表所有函数都能调用。
+- `make antt-host` 使用 Rust nightly-2026-08-15 和上游 Release 配置把 `compiler/antt-facade` 静态链接到 Darwin 程序。需要该版本的 rustup 工具链和 Cargo 依赖缓存，初次构建可能联网。[C 接口](runtime/antt.h) 接收缓存路径、AnTT 前置定义和求值表达式。表达式类型为 `Option (List ℕ)`，按上游约定计算字节。返回所需容量，缓冲区太小时不写入，失败返回 `SIZE_MAX`。测试用返回的两个字节调用原生 `block_col`。
 
-[上游正式自举](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)以支持 AVX2 的 Linux x86-64 为基线，构建需要 32 GiB 内存。Mac 端现有的 [ARM64 后端](compiler/arm64.py) 是独立工具。编译器自身所需的聚合类型、泛型实例化、完整标准库、AnTT 互操作和 Darwin 连续两轮自举仍待完成。
+[上游正式自举](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)以支持 AVX2 的 Linux x86-64 为基线，构建需要 32 GiB 内存。Mac 端现有的 [ARM64 后端](compiler/arm64.py) 是独立工具。仍需覆盖编译器自身用到的复杂布局、泛型约束、标准库函数体、系统接口和完整的 Rust 调用桥，再在 Darwin 上连续自举两轮。
 
-#### 从标量 MIR 生成本机程序
+#### 从 MIR 生成本机程序
 
 ```sh
 python3 -B compiler/arm64.py --entry checkpoint state/checkpoint.rt -o .build/checkpoint
 .build/checkpoint 2048 4096 128
+python3 -B compiler/arm64.py --entry pair_sum tests/frontend/pair.rt -o .build/pair-sum
+.build/pair-sum 31 11
 python3 -B compiler/arm64.py -c state/*.rt -o .build/arm64-state.o
 ```
 
-`.rt` 走参考前端，每个文件一个公开函数。`.mir` 只走 [二进制解码器](compiler/packed.py)，要求固定上游版本的 `rattle mir` 输出，检查文件头、分段校验和与类型深度。仅支持标量函数、局部变量、条件、循环和已解析的直接调用。带外部声明、间接调用和非标量数据访问的二进制输入会报错。只编译可信来源的输入，校验和只能检查文件损坏。
+`.rt` 走参考前端，单个文件可包含结构体、普通函数和泛型函数。`.mir` 只走 [二进制解码器](compiler/packed.py)，要求固定上游版本的 `rattle mir` 输出，检查文件头、分段校验和与类型深度。两种输入共用[实例化和字段拆分](compiler/specialize.py)。同一函数和具体标量类型组合只生成一次。局部结构体按字段拆分为独立的值和栈槽，支持构造、复制、字段读写。当前仅支持单一变体、标量字段，结构体不能跨函数边界。间接调用、动态泛型参数、枚举和自定义二进制布局尚未接入。只编译可信来源的输入，校验和只能检查文件损坏。
 
 后端直接生成 AArch64 汇编，交给 Xcode 汇编和链接。`-c` 导出 `rattle_函数名` 的 C ABI 符号，回调由调用方提供。最多 8 个寄存器参数，栈帧按 16 字节对齐，局部槽总计不超过 4080 字节。命令行入口只接受 `u32` 参数并返回一个 `u32`。整数溢出和除零触发陷阱。
 
@@ -128,7 +132,7 @@ build/stage1/bootstrap mir --library-crates core,os,access,heap,global,alloc,std
     --output /tmp/probe/qsa.mir /tmp/probe/lib.rt
 ```
 
-把生成文件传回 Mac，在项目根目录运行 `make formal-arm64 MIR=/path/to/qsa.mir`。该目标直接编译二进制 MIR 并核对列索引。它不执行上游证明检查。
+把生成文件传回 Mac，在项目根目录运行 `make formal-arm64 MIR=/path/to/qsa.mir`。该目标直接编译二进制 MIR 并核对列索引。它不执行上游证明检查。用同样的步骤将 `tests/frontend/pair.rt` 导出为 `pair.mir`，在 Mac 上执行 `python3 -B compiler/arm64.py --entry pair_sum pair.mir -o .build/formal-pair`。输入 `31 11` 应返回 42，输入 `11 31` 应返回 11。
 
 ### 在 Gabbro 中回放
 

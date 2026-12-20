@@ -13,7 +13,8 @@ PROJECT = ROOT / "compiler/antt-project.json"
 QSA_WIDTH = 512
 
 
-def lower(source: bytes) -> str:
+def lower(source: bytes, *, native=False) -> str:
+    entry = "native" if native else "lower"
     project = json.loads(PROJECT.read_text())
     project["name"] = "Input"
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
@@ -24,9 +25,9 @@ def lower(source: bytes) -> str:
         module.parent.mkdir()
         data = ", ".join(map(str, source))
         module.write_text(
-            "from Scalar use lower\nfrom Prim.Native.String use String\n"
+            f"from Scalar use {entry}\nfrom Prim.Native.String use String\n"
             "from RattleReference.Prelude use [], ◌∷◌\n"
-            f"abbrev pub value : String\nvalue = lower [ {data} ]\n"
+            f"abbrev pub value : String\nvalue = {entry} [ {data} ]\n"
         )
         result = subprocess.run(
             [ROOT / ".local/antt", "nf", "--no-cache", "-j", "4", module, "value"],

@@ -1,6 +1,7 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from rattle/reference/stage0/stage0.sh and rattle/bootstrap/modules.sh.
+import argparse
 import json
 import re
 import subprocess
@@ -8,6 +9,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from arm64 import link, reference
 from darwin import frontend
 from scalar import PROJECT, ROOT, lower
 
@@ -113,7 +115,26 @@ def compare(work: Path):
         print("PASS full core MIR", path, flush=True)
 
 
+def compile_std(work: Path, crates: list[str], items: str):
+    src = work / "src"
+    with (src / "Lib.antt").open("a") as out:
+        out.write("pub mod Probe\n")
+    module = src / "Probe.antt"
+    uses = "".join(f"from Build.{dep} use value as {dep}\n" for dep in crates)
+    module.write_text(
+        uses + "from RattleReference.Names.Items use no_item\n"
+        "from RattleStage0 use items_of, then_named\n"
+        + (ROOT / "compiler/Std.antt").read_text()
+        + f"\nabbrev pub value : String\nvalue = probe {items}\n"
+    )
+    ir = json.loads(evaluate_module(module, "value"))
+    link(reference(ir), {}, ROOT / ".build/stdlib.o", "", True)
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--std", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / ".build") as tmp:
         work = Path(tmp)
         imports = prepare(work)
@@ -134,29 +155,53 @@ def main():
             path.write_text(f"{imports}abbrev pub value : {ty}\nvalue = {clean}\n")
             print("PASS", name, flush=True)
 
-        core = RATTLE / "library/core/src"
-        if not (core / "lib.rt").is_file():
-            raise FileNotFoundError("core source missing, run make setup-bootstrap")
-        batches = list(pieces(core))
-        names = [f"Syntax{i}" for i in range(len(batches))]
-        (src / "Lib.antt").write_text("".join(f"pub mod {name}\n" for name in names))
+        def parse(module, batch):
+            evaluate(module, "Parsed", "parse_pieces [ " + ", ".join(batch) + " ]")
 
-        def parse(i):
-            evaluate(
-                names[i], "Parsed", "parse_pieces [ " + ", ".join(batches[i]) + " ]"
+        manifest = ["core library/core/src/lib.rt"]
+        if args.std:
+            manifest = (
+                (ROOT / ".build/bootstrap/bootstrap.crates").read_text().splitlines()
             )
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(parse, range(len(names))))
         limits = "(record { max_type_depth = DEFAULT_TYPE_DEPTH })"
         effort = "(record { search_depth = DEFAULT_SEARCH_DEPTH; max_macro_depth = DEFAULT_MACRO_DEPTH })"
         items = f"(no_items {limits} {effort})"
-        crate = f'{items} (record {{ name = text "core"; dependencies = []; files = [] }}) (files_of [ {", ".join(names)} ])'
-        evaluate("Imported", "Named", f"import_crate {crate} []", names)
-        evaluate("Core", "Named", f"finish_crate {items} Imported", ["Imported"])
-        with (src / "Lib.antt").open("a") as out:
-            out.write("pub mod Kernels\n")
-        compare(work)
+        every = "(λ _. no_item)"
+        crates = []
+        (src / "Lib.antt").touch()
+        for row in manifest:
+            name, root, *deps = row.split()
+            folder = (RATTLE / root).parent
+            if not (folder / "lib.rt").is_file():
+                raise FileNotFoundError(f"{root} missing, run make setup-bootstrap")
+            module = name.capitalize()
+            batches = list(pieces(folder))
+            names = [f"Syntax{module}{i}" for i in range(len(batches))]
+            with (src / "Lib.antt").open("a") as out:
+                out.writelines(f"pub mod {part}\n" for part in names)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(parse, names, batches))
+            deps_text = "".join(f'text "{dep}" ∷ ' for dep in deps) + "[]"
+            crate = f'{items} (record {{ name = text "{name}"; dependencies = {deps_text}; files = [] }}) (files_of [ {", ".join(names)} ])'
+            imported = f"Imported{module}"
+            evaluate(imported, "Named", f"import_crate {crate} []", names + crates)
+            evaluate(
+                module, "Named", f"finish_crate {items} {imported}", [imported, *crates]
+            )
+            crates.append(module)
+            every = f"(then_named {every} {module})"
+            items = f"(items_of {every} {module})"
+            if name == "std":
+                break
+        if args.std:
+            if crates != ["Core", "Os", "Access", "Global", "Alloc", "Heap", "Std"]:
+                raise ValueError(f"unexpected standard library crates: {crates}")
+            compile_std(work, crates, items)
+        else:
+            with (src / "Lib.antt").open("a") as out:
+                out.write("pub mod Kernels\n")
+            compare(work)
 
 
 if __name__ == "__main__":

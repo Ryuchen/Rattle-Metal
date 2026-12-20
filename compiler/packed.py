@@ -4,20 +4,12 @@
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass
+
+from specialize import Function, Struct, specialize
 
 SOURCE = b"178810e5606b0129"
 MASK = (1 << 64) - 1
 SEED = 0x8F3AD52C69E41B7D
-
-
-@dataclass
-class Function:
-    name: str
-    params: tuple[str, ...]
-    result: str
-    steps: list[tuple[str, ...]]
-    locals: tuple[str, ...] | None = None
 
 
 def checksum(data: bytes) -> bytes:
@@ -85,6 +77,8 @@ class Reader:
         tag = self.number()
         if tag == 9:
             return f"g{self.count()}"
+        if tag == 4:
+            return "raw_pointer"
         if tag in (0, 1, 2, 5):
             return {0: "unit", 1: "bool", 2: "usize", 5: "ptr"}[tag]
         if tag == 6:
@@ -95,13 +89,21 @@ class Reader:
 
     def term(self):
         tag = self.number()
-        if tag in (0, 1, 2, 3):
+        if tag == 0:
+            return self.ty()
+        if tag in (1, 2, 3):
             self.ty()
             if tag == 1:
                 self.number(8)
             elif tag == 2:
                 self.count()
-        elif tag in (4, 8, 10):
+        elif tag == 4:
+            return (
+                "n"
+                + str(self.number(8))
+                + "".join(f"_{i}" for i in self.sequence(Reader.count))
+            )
+        elif tag in (8, 10):
             if tag == 10:
                 self.count()
             else:
@@ -114,6 +116,18 @@ class Reader:
             self.count()
         else:
             raise ValueError(f"unknown MIR term {tag}")
+
+        return "opaque"
+
+    def generic_argument(self):
+        if self.number() != 0:
+            raise ValueError("runtime generic argument")
+        return self.count()
+
+    def field(self):
+        if self.number() or self.count():
+            raise ValueError("unsupported projection")
+        return str(self.count())
 
     def operand(self):
         tag = self.number()
@@ -128,15 +142,28 @@ class Reader:
         if not ptr.startswith("v"):
             raise ValueError("expected a local address")
         ty = self.ty()
-        self.empty("place projections")
-        return ptr[1:], ty
+        fields = self.sequence(Reader.field)
+        if len(fields) > 1:
+            raise ValueError("nested field projection")
+        return ptr[1:], ty, fields
 
     def assign(self, dst):
         tag = self.number()
         if tag == 0:
             return ("set", dst, self.operand())
+        if tag == 10:
+            kind = self.ty()
+            self.empty("enum constructor")
+            return ("construct", dst, kind, *self.sequence(Reader.operand))
+        if tag == 11:
+            value = self.operand()
+            self.empty("enum extraction")
+            return ("extract", dst, value, str(self.count()))
         if tag == 13:
-            return ("load", dst, *self.place())
+            ptr, kind, fields = self.place()
+            if fields:
+                return ("field", dst, ptr, fields[0], kind)
+            return ("load", dst, ptr, kind)
         if tag == 4:
             cast = self.ty(), self.ty()
             if cast == ("bool", "u32"):
@@ -188,14 +215,22 @@ class Reader:
             if tag == 0:
                 steps.append(reader.assign(str(reader.count())))
             elif tag == 1:
-                steps.append(("store", *reader.place(), reader.operand()))
+                ptr, kind, fields = reader.place()
+                if fields:
+                    steps.append(
+                        ("store_field", ptr, fields[0], kind, reader.operand())
+                    )
+                else:
+                    steps.append(("store", ptr, kind, reader.operand()))
             elif tag == 4:
                 dst = str(reader.count())
                 if reader.number() != 0:
-                    raise ValueError("indirect or generic call")
+                    raise ValueError("indirect call")
                 callee = str(reader.number(8))
-                reader.empty("generic arguments")
-                steps.append(("call", dst, callee, *reader.sequence(Reader.operand)))
+                callee += "".join(
+                    f"_{i}" for i in reader.sequence(Reader.generic_argument)
+                )
+                steps.append(("apply", dst, callee, *reader.sequence(Reader.operand)))
             elif tag == 6:
                 slot = str(reader.count())
                 steps.append(("alloc", slot, reader.ty()))
@@ -221,9 +256,26 @@ class Reader:
                 raise ValueError(f"unsupported MIR statement {tag}")
         reader.done()
 
+    def declaration(self):
+        self.empty("non-type declaration")
+        arity = self.count()
+        terms = tuple(self.sequence(Reader.term))
+        variants = self.sequence(lambda r: tuple(r.sequence(Reader.ty)))
+        if len(variants) != 1 or not variants[0]:
+            raise ValueError("expected a nonempty struct")
+        self.empty("field orders")
+        self.empty("discriminants")
+        self.empty("explicit tag")
+        if self.number(8) != 1:
+            raise ValueError("explicit alignment")
+        self.empty("custom valid range")
+        self.empty("hidden niche")
+        self.done()
+        return Struct(arity, terms, variants[0])
+
     def function(self, name):
-        self.empty("generic parameters")
-        self.sequence(Reader.term)
+        arity = self.count()
+        terms = tuple(self.sequence(Reader.term))
         params = tuple(self.sequence(Reader.ty))
         result = self.ty()
         variables = self.sequence(Reader.ty)
@@ -231,7 +283,9 @@ class Reader:
         steps = []
         self.body(steps)
         self.done()
-        return Function(name, params, result, steps, params + tuple(variables))
+        return Function(
+            name, params, result, steps, params + tuple(variables), arity, terms
+        )
 
 
 def decode(data: bytes) -> list[Function]:
@@ -243,21 +297,18 @@ def decode(data: bytes) -> list[Function]:
     if versions != bytes(2) or file.checked(4) != struct.pack("<I", 128):
         raise ValueError("unsupported MIR versions or type depth")
     unit = Reader(file.checked(len(payload) - file.pos - 8))
-    items = {}
-    for _ in range(unit.count()):
-        ident = str(unit.number(8))
-        name = unit.take(unit.count()).decode().split("::")[-1]
-        if ident in items:
-            raise ValueError("duplicate function ID")
-        items[ident] = Reader(unit.take(unit.number(4))).function(name)
-    unit.empty("declarations")
+    functions = {}
+    structs = {}
+    for category in (functions, structs):
+        for _ in range(unit.count()):
+            ident = str(unit.number(8))
+            name = unit.take(unit.count()).decode().split("::")[-1]
+            if ident in functions or ident in structs:
+                raise ValueError("duplicate MIR item ID")
+            item = Reader(unit.take(unit.number(4)))
+            category[ident] = (
+                item.function(name) if category is functions else item.declaration()
+            )
     unit.empty("foreign names")
     unit.done()
-    for fn in items.values():
-        for i, step in enumerate(fn.steps):
-            if step[0] == "call":
-                _, dst, target, *args = step
-                if target not in items:
-                    raise ValueError("unresolved MIR call")
-                fn.steps[i] = ("invoke", dst, items[target].name, *args)
-    return list(items.values())
+    return specialize(functions, structs)

@@ -84,6 +84,17 @@ offline: .build/check .build/operators.metallib .build/group .build/top_mask.met
 
 COMPILER := compiler/scalar.py compiler/darwin.py compiler/Darwin.antt compiler/src/Lib.antt compiler/antt-project.json $(ANTT)
 
+ARM64 := compiler/arm64.py compiler/packed.py compiler/specialize.py compiler/group.py $(COMPILER)
+
+.PHONY: antt-host
+antt-host: .build/antt-qsa.o
+	bash compiler/antt-host.sh
+	xcrun clang -arch arm64 -Wall -Wextra -Werror -Iruntime tests/antt.c $< .build/antt-host/target/release/examples/libbridge.a -o .build/antt-probe
+	.build/antt-probe .build/antt-host/cache
+
+.build/antt-qsa.o: tests/frontend/qsa.rt $(ARM64)
+	python3 -B compiler/arm64.py -c $< -o $@
+
 .PHONY: arm64 formal-arm64 state-check
 arm64: .build/darwin
 	.build/darwin
@@ -102,7 +113,6 @@ formal-arm64:
 state-check: .build/state
 	.build/state
 
-ARM64 := compiler/arm64.py compiler/packed.py compiler/group.py $(COMPILER)
 .build/arm64-state.o: $(wildcard state/*.rt) $(ARM64)
 	python3 -B compiler/arm64.py -c $(filter %.rt,$^) -o $@
 
@@ -132,13 +142,18 @@ ARM64 := compiler/arm64.py compiler/packed.py compiler/group.py $(COMPILER)
 examples:
 	$(ANTT) check --no-cache $(RATTLE)/antt/lib/native/src/OmegaExamples.antt
 
-.PHONY: setup-bootstrap bootstrap-inputs bootstrap-core
+.PHONY: setup-bootstrap bootstrap-inputs bootstrap-core bootstrap-std
 setup-bootstrap: setup
 	git -C $(RATTLE) sparse-checkout add antt x86-model rattle/bazel rattle/bootstrap rattle/compiler rattle/library rattle/logic rattle/third_party
 
 bootstrap-inputs:
 	@test "$$(git -C $(RATTLE) rev-parse HEAD)" = "$(REV)" && git -C $(RATTLE) diff --exit-code HEAD -- antt rattle x86-model
 	bash compiler/inputs.sh
+
+bootstrap-std: bootstrap-inputs
+	python3 -B compiler/stage0.py --std
+	xcrun clang -arch arm64 -Wall -Wextra -Werror tests/stdlib.c .build/stdlib.o -o .build/stdlib
+	.build/stdlib
 
 bootstrap-core:
 	@mkdir -p .build

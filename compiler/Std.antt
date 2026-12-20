@@ -1,0 +1,16 @@
+from RattleReference.Names.Items use Item, Items, listed
+from RattleReference.Prelude use
+    String, [], filter, get_or, spells, suc, ◌∷◌, ◌&&◌
+from RattleStage0 use paths_of, translate_batch
+from Scalar use definitions
+
+abbrev pub probe : Items → String
+probe items =
+    let matches = λ (it : Item).
+      spells "one_fewer" it.name
+      && spells "std::collections::btree_map::raw::one_fewer"
+           (get_or (paths_of items [ it.id ]) 0 []) in
+    elim (filter matches (listed items)) [
+      | [ it ] ↦ definitions items (translate_batch items it.id (suc it.id)).definitions
+      | _ ↦ "expected one std::collections::btree_map::raw::one_fewer"
+    ]

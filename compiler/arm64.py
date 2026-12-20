@@ -5,11 +5,10 @@ import tempfile
 from pathlib import Path
 
 from group import externs
-from packed import Function, decode
+from packed import decode
 from scalar import ROOT, lower
+from specialize import SCALARS, WIDTH, Function, Struct, specialize
 
-WIDTH = {"bool": 1, "u8": 8, "u32": 32, "usize": 64, "unit": 0}
-SCALARS = set(WIDTH) - {"unit"}
 COMPARE = {"lt": "lo", "le": "ls", "gt": "hi", "ge": "hs", "eq": "eq", "ne": "ne"}
 LOGIC = {"and": "and", "or": "orr", "xor": "eor"}
 RUNTIME = {
@@ -20,19 +19,47 @@ RUNTIME = {
 }
 
 
-def reference(source: bytes) -> Function:
-    (name,) = re.findall(r"\bpub\s+fn\s+(\w+)", source.decode())
-    signature, *body = lower(source).split(";")
-    version, result, *params = signature.split()
-    if version != "scalar-v4":
-        raise ValueError(f"unexpected reference MIR: {signature}")
-    steps = []
-    for line in body:
-        op, *args = line.split()
-        if op == "invoke":
-            args[1] = "".join(chr(int(n)) for n in args[1][1:].split("_"))
-        steps.append((op, *args))
-    return Function(name, tuple(params), result, steps)
+def reference(ir: str) -> list[Function]:
+    def symbol(value):
+        return "".join(chr(int(n)) for n in value[1:].split("_"))
+
+    error, *entries = ir.split("|")
+    if error:
+        raise ValueError(error)
+    functions = {}
+    structs = {}
+    for entry in entries:
+        signature, *body = entry.split(";")
+        header, *sections = signature.split("/")
+        kind, ident, *args = header.split()
+        if kind == "type":
+            arity, *terms = args
+            structs[ident] = Struct(
+                int(arity), tuple(terms), tuple(sections[0].split())
+            )
+            continue
+        if kind != "fn":
+            raise ValueError(header)
+        name, result, arity, *terms = args
+        params, variables = (tuple(section.split()) for section in sections)
+        steps = []
+        for line in body:
+            op, *args = line.split()
+            if op == "invoke":
+                args[1] = symbol(args[1])
+            elif op == "call":
+                op = "apply"
+            steps.append((op, *args))
+        functions[ident] = Function(
+            symbol(name),
+            params,
+            result,
+            steps,
+            params + variables,
+            int(arity),
+            tuple(terms),
+        )
+    return specialize(functions, structs)
 
 
 def assembly(fn: Function, signatures: dict) -> str:
@@ -65,9 +92,7 @@ def assembly(fn: Function, signatures: dict) -> str:
         return ("x" if kind == "usize" else "w") + str(reg)
 
     def check_local(dst, kind):
-        if fn.locals is not None and (
-            int(dst) >= len(fn.locals) or fn.locals[int(dst)] != kind
-        ):
+        if int(dst) >= len(fn.locals) or fn.locals[int(dst)] != kind:
             raise ValueError(f"invalid MIR local {dst} for {kind}")
 
     def define(key):
@@ -311,9 +336,13 @@ def build(inputs: list[Path], output: Path, entry: str, obj: bool):
                     or imports.setdefault(name, signature) != signature
                 ):
                     raise ValueError(f"invalid external signature for {name}")
-            functions.append(reference(source))
+            functions.extend(reference(lower(source, native=True)))
         else:
             raise ValueError(f"expected .mir or .rt input: {path}")
+    link(functions, imports, output, entry, obj)
+
+
+def link(functions: list[Function], imports: dict, output: Path, entry: str, obj: bool):
     signatures = RUNTIME.copy()
     for fn in functions:
         if (
