@@ -4,7 +4,7 @@
 
 **第一项交付是可复现的 QSA Mask。** 从一份 `.rt` 生成 ARM64 参考函数和 Metal 内核，在独立测试及真实模型中验证。同步推进正式编译器自举、契约检查和推理状态规格。每个阶段分别记录能运行的代码、已证明的性质、实测覆盖和仍须信任的组件。
 
-**当前进度**　Gabbro 已接入生成的 QSA 融合掩码、Argmax、KV 追加、GDN 历史恢复、INT8 KV 打包、MoE Top-8 和 MTP 状态决策。原生前端和自举输入已有[独立检查](README.md#darwin-arm64-和上游自举)。第 2D 节的正式编译器自举尚未通过，生成代码仍依赖参考前端、手写的设备操作映射和平台编译器。
+**当前进度**　Gabbro 已接入生成的 QSA 融合掩码、Argmax、KV 追加、GDN 历史恢复、INT8 KV 打包、MoE Top-8 和 MTP 状态决策。原生前端和自举输入已有[独立检查](README.md#bootstrap-results)。Linux 上游编译器已完成自举，第 2D 节的 Darwin 原生自举尚未完成，生成代码仍依赖参考前端、手写的设备操作映射和平台编译器。
 
 ## 1. 从哪里出发
 
@@ -14,7 +14,7 @@
 | 早期本机实验 | 原生 AnTT 检查参考前端的 91 个模块。QSA 列索引可生成 MIR，错误类型被拒绝 | 实验使用空的 core，靠文本查看 MIR。函数返回 7 却承诺返回 8，仍被接受 |
 | [Gabbro 54bd9567](https://github.com/Ryuchen/Gabbro/tree/54bd9567896aae1c4b30bb7dc2a96d1fb11fda22) | 原生张量、命令提交、图回放、MTP 回滚、前缀快照、真实模型回归 | 模型规则与硬件调度交织，尚未接入生成代码 |
 
-现有[第二阶段实验](README.md#第二阶段实验)用 `make check offline` 复现。可见性判断、定长数组扫描、行列索引、线程组宽度和缓冲区槽位均由 `.rt` 生成。AnTT 逐路径检查标量后置条件。后端固定每行一个线程组，宿主检查视图范围。通过 [Gabbro 回放适配器](integration/gabbro_mask.h) 和 `make replay` 核对非连续视图直接寻址、跨位置复用和尺寸变化时的重建。[Top-512 与 Mask](kernels/top_mask.rt) 已由参考前端生成单个 Metal 内核，并接入 Gabbro 稠密掩码调用。分区索引和有序块输出仍由原生实现负责。`make benchmark` 对照两条路径的调度时间，`make model MODEL=/path/to/model` 对照真实调度、隐藏状态、后续 logits 和整模型回放。[混合精度点积](kernels/reduce.rt)覆盖 FP16 读取、FP32 加乘、SIMD 求和与线程组共享内存。正式编译器、完整循环和同步证明、双模型发布验收仍未完成。
+现有[第二阶段实验](README.md#kernel-walkthrough)用 `make check offline` 复现。可见性判断、定长数组扫描、行列索引、线程组宽度和缓冲区槽位均由 `.rt` 生成。AnTT 逐路径检查标量后置条件。后端固定每行一个线程组，宿主检查视图范围。通过 [Gabbro 回放适配器](integration/gabbro_mask.h) 和 `make replay` 核对非连续视图直接寻址、跨位置复用和尺寸变化时的重建。[Top-512 与 Mask](kernels/top_mask.rt) 已由参考前端生成单个 Metal 内核，并接入 Gabbro 稠密掩码调用。分区索引和有序块输出仍由原生实现负责。`make benchmark` 对照两条路径的调度时间，`make model MODEL=/path/to/model` 对照真实调度、隐藏状态、后续 logits 和整模型回放。[混合精度点积](kernels/reduce.rt)覆盖 FP16 读取、FP32 加乘、SIMD 求和与线程组共享内存。正式编译器、完整循环和同步证明、双模型发布验收仍未完成。
 
 ## 2. 目标架构与所有权
 
@@ -84,7 +84,7 @@ Gabbro 继续拥有唯一的张量分配器和命令队列管理逻辑。Rattle 
 3. **跨过首次自举。** 在已有编译器可运行的平台增加 Darwin 交叉目标。先覆盖生成编译器自身所需的完整语言特性，链接本机运行时和 AnTT，得到能在 M1 Max 启动的首个正式编译器。受限标量 C 后端不能直接承担这一步。
 4. **完成原生自举。** 用 Mac 上的编译器重建自身，比较连续两轮同配置产物，定位每处不一致。分别验证最小 core、完整标准库、借用检查和契约接入。保留独立 AnTT 复核路径，逐项记录平台差异和未覆盖能力。
 
-第二项已有[独立后端和运行时](README.md#从-mir-生成本机程序)，支持嵌套整数结构体传返、部分枚举布局、函数指针和有限的泛型动态分派。标准库按包导入并分批翻译函数体，`make std-objects` 为可编译的入口生成机器码。AnTT 根据上游 facade 声明生成 C 接口，`make formal-antt` 对接上游 Stage 2 的带哈希符号。`make formal-arm64` 负责接收 Linux 编译器导出的列索引 MIR。后续还需要把同一份已验证 MIR 提交给生成器，校验输入与产物的对应关系。若参考和正式前端产出的 MIR 不同，正式前端产物作为发布输入，实验结果不能替代这一步。
+第二项已有[独立后端和运行时](README.md#arm64-backend)，支持嵌套整数结构体传返、部分枚举布局、函数指针和有限的泛型动态分派。标准库按包导入并分批翻译函数体，`make std-objects` 为可编译的入口生成机器码。AnTT 根据上游 facade 声明生成 C 接口，`make formal-antt` 对接上游 Stage 2 的带哈希符号。`make formal-arm64` 负责接收 Linux 编译器导出的列索引 MIR。后续还需要把同一份已验证 MIR 提交给生成器，校验输入与产物的对应关系。若参考和正式前端产出的 MIR 不同，正式前端产物作为发布输入，实验结果不能替代这一步。
 
 ## 5. 第三阶段逐项替换算子
 
