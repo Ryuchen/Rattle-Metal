@@ -23,7 +23,8 @@ void rattle_launch_tile(unsigned first, unsigned count) {
 void rattle_submit_routed() { events.push_back("routed"); }
 void rattle_merge_tile(unsigned first) { events.push_back("merge " + to_string(first)); }
 void rattle_complete_group() { events.push_back("complete"); }
-unsigned rattle_decode_window(unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_decode_window(unsigned, unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_dmtp_route(unsigned, unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_dense_parts(unsigned, unsigned, unsigned);
 unsigned rattle_decode_round(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_cost_depth(unsigned left) { return left - 1; }
@@ -34,6 +35,8 @@ unsigned rattle_propose_tokens(unsigned requested, unsigned limit) {
     return lookup_result;
 }
 static unsigned block_length=3, boundary=1;
+static unsigned joint;
+unsigned rattle_joint_window() { return joint; }
 unsigned rattle_block_rows() { return block_length; }
 void rattle_target_rows(unsigned first, unsigned end) {
     if (block_length == 8) events.push_back("target " + to_string(first) + "/" + to_string(end));
@@ -338,7 +341,7 @@ void rattle_restore_delta(unsigned i, unsigned layer, unsigned index) {
 
 unsigned rattle_layer(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_gdn(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
-unsigned rattle_attention(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+unsigned rattle_attention(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 
 unsigned rattle_cached_conv() { return 3; }
 unsigned rattle_cached_state() { return 4; }
@@ -446,11 +449,13 @@ int main() {
     assert(events == Trace({"launch 0/512", "routed", "merge 0", "launch 512/512",
                             "merge 512", "complete", "launch 1024/3", "merge 1024"}));
     events.clear();
-    assert(rattle_decode_window(63, 64, 1, 0) == 0);
-    assert(rattle_decode_window(64, 64, 1, 0) == 1);
-    assert(rattle_decode_window(64, 64, 4, 0) == 0);
-    assert(rattle_decode_window(64, 64, 4, 1) == 1);
-    assert(rattle_decode_window(64, 64, 5, 1) == 0);
+    assert(rattle_decode_window(64, 64, 8, 1, 8) == 1);
+    assert(rattle_decode_window(64, 64, 9, 1, 8) == 0);
+    assert(rattle_decode_window(63, 64, 1, 0, 4) == 0);
+    assert(rattle_decode_window(64, 64, 1, 0, 4) == 1);
+    assert(rattle_decode_window(64, 64, 4, 0, 4) == 0);
+    assert(rattle_decode_window(64, 64, 4, 1, 4) == 1);
+    assert(rattle_decode_window(64, 64, 5, 1, 4) == 0);
     assert(rattle_dense_parts(32, 32, 64) == 1);
     assert(rattle_dense_parts(32, 32, 144) == 16);
     assert(rattle_dense_parts(32, 32, 2048) == 32);
@@ -475,6 +480,17 @@ int main() {
     boundary = 0;
     assert(rattle_decode_round(8, 7, 0, 0, 0, 1) == 1);
     assert(events == Trace({"request 7/7", "target 0/4", "head 1", "settle", "observe 7", "accept 3/7",
+                            "external 4", "finish", "row 0", "row 1", "row 2", "row 3"}));
+    events.clear();
+    assert(rattle_dmtp_route(0, 1, 7, 0, 0) == 0);
+    assert(rattle_dmtp_route(1, 1, 7, 12000, 0) == 1);
+    assert(rattle_dmtp_route(2, 1, 7, 12000, 14000) == 0);
+    assert(rattle_dmtp_route(3, 1, 7, 12000, 10000) == 1);
+    assert(rattle_dmtp_route(4, 1, 2, 12000, 10000) == 0);
+    assert(rattle_dmtp_route(4, 0, 2, 12000, 14000) == 1);
+    joint = 1;
+    assert(rattle_decode_round(8, 7, 0, 0, 0, 1) == 1);
+    assert(events == Trace({"request 7/7", "target 0/8", "head 1", "settle", "observe 7", "accept 3/7",
                             "external 4", "finish", "row 0", "row 1", "row 2", "row 3"}));
     events.clear();
     rattle_graph_slots(5);
@@ -622,13 +638,13 @@ int main() {
     assert(rattle_gdn(1, 1, 1, 1, 0, 1, 4) == 11);
     assert(convolution == 100 && next_state == 10 && checkpoint == 2);
 
-    assert(rattle_attention(1, 2, 3, 1, 4, 2048, 1) == 11);
-    assert(rattle_attention(1, 2, 3, 0, 2048, 0, 0) == 21);
-    assert(rattle_attention(1, 2, 3, 1, 2048, 2048, 0) == 31);
-    assert(rattle_attention(1, 2, 3, 0, 8, 128, 0) == 41);
-    assert(rattle_attention(1, 2, 3, 0, 8, 128, 1) == 134);
-    assert(rattle_attention(1, 2, 3, 0, 9, 0, 0) == 4);
-    assert(rattle_attention(1, 2, 3, 0, 9, 0, 1) == 134);
+    assert(rattle_attention(1, 2, 3, 1, 4, 2048, 1, 0) == 11);
+    assert(rattle_attention(1, 2, 3, 0, 2048, 0, 0, 0) == 21);
+    assert(rattle_attention(1, 2, 3, 1, 2048, 2048, 0, 0) == 31);
+    assert(rattle_attention(1, 2, 3, 0, 8, 128, 0, 0) == 41);
+    assert(rattle_attention(1, 2, 3, 0, 8, 128, 1, 0) == 134);
+    assert(rattle_attention(1, 2, 3, 0, 9, 0, 0, 0) == 4);
+    assert(rattle_attention(1, 2, 3, 0, 9, 0, 1, 0) == 134);
     assert(kv_writes == 14);
     puts("PASS packed MIR to ARM64 GDN, attention, layer capture and replay");
 }
