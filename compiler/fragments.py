@@ -19,7 +19,9 @@ def lower_fragment(folder, name, spec, operations, variant=None):
     source = (folder / f"{name}.rt").read_text()
     declared = bindings(source, name, list(params), calls, result)
     fn = mir_entry(folder / f"{name}.mir", name, declared)
-    return body(fn, arguments, declared, calls, result)
+    names = list(params)
+    bounds = {f"v{names.index(key)}" for key in spec.get("unroll", [])}
+    return body(fn, arguments, declared, calls, result, unroll_params=bounds)
 
 
 def generate(folder: Path, source_dir: Path, bodies=None):

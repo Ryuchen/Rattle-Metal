@@ -53,7 +53,8 @@ CALLS = {
     "beta_input": ("f32 u32", "float(b[{0}])"),
     "put_beta": ("unit u32 f32", "beta[{0}] = half({1})"),
     "neg_inf": ("f32", "-INFINITY"),
-    "logit": ("f32 u32", "float(logits[{0}])"),
+    "logit": ("f32 u32", "float(logits[entry_width * ({0})])"),
+    "winner_offset": ("u32 u32", "uint(logits[2u * ({0}) + 1u])"),
     "max_float": ("f32 f32", "simd_max({0})"),
     "min_uint": ("u32 u32", "simd_min({0})"),
     "max_uint": ("u32 u32", "simd_max({0})"),
@@ -136,6 +137,11 @@ TOKEN = """kernel void top_token(device const half* logits, device uint* ids,
 #else
     constexpr uint draft = 0;
     #define selection_at(i) 0u
+#endif
+#ifdef TOP_SPAN
+    constexpr uint span = TOP_SPAN, entry_width = 2;
+#else
+    constexpr uint span = 1, entry_width = 1;
 #endif
     threadgroup float scratch[32];
     threadgroup uint indices[32];"""
@@ -225,6 +231,7 @@ def body(
     metal=True,
     split_step=0,
     unroll=None,
+    unroll_params=(),
 ) -> str:
     reference = isinstance(ir, str)
     if reference:
@@ -331,6 +338,8 @@ def body(
             return "while (true)"
         folded.update((pc + 1, pc + 2, end - 3, end - 2, end - 1))
         test = f"{read(index)} {BINARY[op]} {read(bound)}"
+        if bound in unroll_params:
+            emit("#pragma clang loop unroll(full)")
         advance = ops[end - 4]
         if len(advance) != 5 or advance[0] not in ("add32", "div32"):
             return f"while ({test})"
@@ -349,6 +358,7 @@ def body(
             and pc >= 2
             and ops[pc - 2] == ["set", dst, "u32_0"]
             and update == "add32"
+            and bound not in unroll_params
         ):
             if (
                 split_step and step == f"u32_{split_step}"
@@ -502,7 +512,7 @@ def kernel_bindings(kernel, src):
         "gate_heads": (GATE, ["head", "token", "count", "lane"]),
         "top_mask": (TOP, ["lane", "row", "start", "stride", "row_stride", "col_stride"]),
         "reduce": (REDUCE, ["lane", "n"]),
-        "top_token": (TOKEN, ["t", "row", "lane", "simd", "draft"]),
+        "top_token": (TOKEN, ["t", "row", "lane", "simd", "draft", "span"]),
         "cache_rows": (
             CACHE,
             [
@@ -526,7 +536,7 @@ def kernel_bindings(kernel, src):
     }[kernel]
     declared = bindings(src.decode(), kernel, params)
     if kernel == "top_token":
-        params = ["t", "group.x", "lane", "simd", "draft"]
+        params[1] = "group.x"
     elif kernel == "top_mask":
         params = ["lane", "group.y", "start", "stride", "steps[0]", "steps[1]"]
     elif kernel == "gdn_activation":

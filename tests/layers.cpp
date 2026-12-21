@@ -79,7 +79,7 @@ void rattle_publish_windows(unsigned first, unsigned end) {
 void rattle_publish_history(unsigned first, unsigned end) {
     events.push_back("history " + to_string(first) + "-" + to_string(end));
 }
-unsigned rattle_model_pass(unsigned, unsigned, unsigned);
+unsigned rattle_model_pass(unsigned, unsigned, unsigned, unsigned);
 void rattle_bind_graph() { events.push_back("bind"); }
 unsigned rattle_replay_graph() { events.push_back("replay"); return 41; }
 void rattle_overlap_ple() { events.push_back("overlap"); }
@@ -115,8 +115,9 @@ void rattle_finish_grid(unsigned heads, unsigned rows, unsigned threads) {
 }
 
 unsigned rattle_prefill(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
-void rattle_forward_prompt(unsigned begin, unsigned end) {
+void rattle_forward_prompt(unsigned begin, unsigned end, unsigned next) {
     events.push_back("forward " + std::to_string(begin) + "-" + std::to_string(end));
+    if (next != end) events.push_back("prefetch " + std::to_string(next));
 }
 void rattle_commit_prompt(unsigned rows) { events.push_back("commit " + std::to_string(rows)); }
 void rattle_save_prompt() { events.push_back("save"); }
@@ -467,14 +468,17 @@ int main() {
     rattle_graph_unpack(2, 1, 3, 4, 12);
     assert(events == Trace({"slot 0=1", "slot 1=2", "windows 3-6", "history 6-9", "history 9-12"}));
     events.clear();
-    assert(rattle_model_pass(4, 1, 0) == 42);
+    assert(rattle_model_pass(4, 1, 0, 0) == 42);
     assert(events == Trace({"bind", "stack", "fused", "save 42", "advance"}));
     events.clear();
-    assert(rattle_model_pass(4, 1, 1) == 41);
+    assert(rattle_model_pass(4, 1, 1, 0) == 41);
     assert(events == Trace({"bind", "replay", "advance"}));
     events.clear();
-    assert(rattle_model_pass(32, 0, 0) == 42);
+    assert(rattle_model_pass(32, 0, 0, 0) == 42);
     assert(events == Trace({"overlap", "stack", "advance"}));
+    events.clear();
+    assert(rattle_model_pass(32, 0, 0, 1) == 42);
+    assert(events == Trace({"stack", "advance"}));
     events.clear();
     assert(rattle_router_layout(1) == 0 && rattle_router_layout(32) == 104);
     assert(rattle_router_layout(33) == 8 && rattle_router_layout(97) == 4);
@@ -489,7 +493,7 @@ int main() {
     assert(events == Trace({"scratch 266240/262144", "scan 2x1x16/2", "barrier", "merge", "finish 2", "barrier"}));
     events.clear();
     assert(rattle_prefill(2050, 1024, 1024, 1, 1, 0) == 1);
-    assert(events == Trace({"seed 1024", "forward 1024-2048", "save", "seed 2048", "forward 2048-2049",
+    assert(events == Trace({"seed 1024", "forward 1024-2048", "prefetch 2049", "save", "seed 2048", "forward 2048-2049",
                             "seed 2049", "forward 2049-2050", "save", "emit", "seed 2050"}));
     events.clear();
     assert(rattle_prefill(5, 4, 0, 0, 0, 1) == 1);

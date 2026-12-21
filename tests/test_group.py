@@ -85,6 +85,14 @@ class MetalLoops(unittest.TestCase):
     }
     return v0;""",
         )
+        steps = fn.steps[1:]
+        steps[3] = ("lt", "2", "v1", "v0", "u32")
+        steps.pop(5)
+        steps[-1] = ("return", "v1")
+        bounded = Function("count", ("u32",), "u32", steps, fn.locals)
+        self.assertNotIn("unroll", body(bounded, ["n"], {}, result="u32"))
+        code = body(bounded, ["n"], {}, result="u32", unroll_params={"v0"})
+        self.assertIn("#pragma clang loop unroll(full)\n    for (; v1 < n; v1 += 1u)", code)
         fn.steps.insert(6, ("set", "3", "v2"))
         fn.locals += ("bool",)
         code = body(fn, [], {}, result="u32")

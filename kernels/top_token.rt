@@ -1,6 +1,7 @@
 unsafe extern "Rattle" {
     safe fn neg_inf() -> f32;
     safe fn logit(i: u32) -> f32;
+    safe fn winner_offset(i: u32) -> u32;
     safe fn max_float(x: f32) -> f32;
     safe fn min_uint(x: u32) -> u32;
     safe fn publish_float(i: u32, x: f32);
@@ -12,9 +13,10 @@ unsafe extern "Rattle" {
     safe fn save_id(row: u32, id: u32);
 }
 
-pub fn top_token(t: u32, row: u32, lane: u32, simd: u32, draft: u32) {
+pub fn top_token(t: u32, row: u32, lane: u32, simd: u32, draft: u32, span: u32) {
     let mut width = 248320u32;
     if draft == 1 { width = selection_at(1); }
+    width = width / span;
     let mut best = neg_inf();
     let mut id = 0u32;
     let mut i = t;
@@ -42,6 +44,9 @@ pub fn top_token(t: u32, row: u32, lane: u32, simd: u32, draft: u32) {
         if value == final_high { winner = shared_id(lane); }
         let mut result = min_uint(winner);
         if lane == 0 {
+            if span > 1 {
+                result = result * span + winner_offset(row * width + result);
+            }
             if draft == 1 {
                 let prefix = selection_at(0);
                 if result >= prefix { result = selection_at(2 + result - prefix); }
