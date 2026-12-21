@@ -33,12 +33,18 @@ unsigned rattle_propose_tokens(unsigned requested, unsigned limit) {
     events.push_back("request " + to_string(requested) + "/" + to_string(limit));
     return lookup_result;
 }
-unsigned rattle_target_rows() { return 3; }
+static unsigned block_length=3, boundary=1;
+unsigned rattle_block_rows() { return block_length; }
+void rattle_target_rows(unsigned first, unsigned end) {
+    if (block_length == 8) events.push_back("target " + to_string(first) + "/" + to_string(end));
+}
+unsigned rattle_matches_boundary(unsigned end) { assert(end == 4); return boundary; }
+void rattle_retain_segment() { events.push_back("retain"); }
 void rattle_head_ids() { events.push_back("head 1"); }
 void rattle_head_scores() { events.push_back("head 0"); }
 void rattle_adapter_ids() { events.push_back("adapter 1"); }
 void rattle_adapter_scores() { events.push_back("adapter 0"); }
-unsigned rattle_confirm_window() { return 2; }
+unsigned rattle_confirm_window() { return block_length == 8 ? 4 : 2; }
 unsigned rattle_settle_rows(unsigned keep) { events.push_back("settle"); return keep - 1; }
 void rattle_record_lookup(unsigned n, unsigned accepted) {
     events.push_back("lookup " + to_string(accepted) + "/" + to_string(n));
@@ -53,7 +59,9 @@ void rattle_record_acceptance(unsigned n, unsigned accepted) {
 unsigned rattle_external_active() { return !lookup_result; }
 void rattle_commit_external(unsigned keep) { events.push_back("external " + to_string(keep)); }
 void rattle_finish_round(unsigned n, unsigned keep, unsigned proposed) {
-    assert(n == 2 && keep == 2 && proposed == lookup_result);
+    assert(n == block_length - 1 && proposed == lookup_result);
+    if (block_length == 8) assert(keep == (boundary ? 8u : 4u));
+    else assert(keep == 2);
     events.push_back("finish");
 }
 unsigned rattle_deliver_row(unsigned i) { events.push_back("row " + to_string(i)); return proceed; }
@@ -457,6 +465,17 @@ int main() {
     assert(events == Trace({"request 4/2", "head 1", "settle", "lookup 1/2", "accept 1/2",
                             "finish", "row 0", "row 1"}));
     lookup_result = 0;
+    events.clear();
+    block_length = 8;
+    assert(rattle_decode_round(8, 7, 0, 0, 0, 1) == 1);
+    assert(events == Trace({"request 7/7", "target 0/4", "head 1", "settle", "external 4", "retain",
+                            "target 4/8", "head 1", "settle", "observe 7", "accept 7/7", "external 4",
+                            "finish", "row 0", "row 1", "row 2", "row 3", "row 4", "row 5", "row 6", "row 7"}));
+    events.clear();
+    boundary = 0;
+    assert(rattle_decode_round(8, 7, 0, 0, 0, 1) == 1);
+    assert(events == Trace({"request 7/7", "target 0/4", "head 1", "settle", "observe 7", "accept 3/7",
+                            "external 4", "finish", "row 0", "row 1", "row 2", "row 3"}));
     events.clear();
     rattle_graph_slots(5);
     assert(events == Trace({"tokens", "position", "embedding", "ple", "gdn 0", "state 0", "gdn 1", "state 1", "gdn 2", "state 2",

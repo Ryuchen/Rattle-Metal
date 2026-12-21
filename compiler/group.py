@@ -478,8 +478,8 @@ def body(
                 values["v" + dst] = expr
             else:
                 assign(dst, expr)
-        elif op == "flag":
-            dst, x = args
+        elif op == "flag" or (op == "cast" and args[1:3] == ["bool", "u32"]):
+            dst, x = args[0], args[-1]
             values["v" + dst] = f"uint({read(x)})"
         elif op == "invoke":
             dst, symbol, *operands = args
