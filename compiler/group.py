@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import json
 import re
 from collections import Counter
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 from packed import decode
 from scalar import lower
 from specialize import Function
-from tiles import TILES
+from tiles import MATRIX, MATH
 
 BINARY = {
     "add32": "+",
@@ -33,34 +34,17 @@ BINARY = {
 
 CALLS = {
     "fused_multiply_add": ("f32 f32 f32 f32", "metal::fma({0}, {1}, {2})"),
-    "read_component": ("f32 u32", "float(x[{0}])"),
-    "frequency": ("f32 u32", "freq[{0}]"),
     "as_float": ("f32 u32", "float({0})"),
     "sine": ("f32 f32", "metal::fast::sin({0})"),
     "cosine": ("f32 f32", "metal::fast::cos({0})"),
-    "write_component": ("unit u32 f32", "y[{0}] = half({1})"),
-    "read_delta": ("f32 u32", "float(y[{0}])"),
-    "read_gate": ("f32 u32", "float(z[{0}])"),
-    "read_norm": ("f32 u32", "float(weight[{0}])"),
     "inverse_root": ("f32 f32", "precise::rsqrt({0})"),
-    "put_gated": ("unit u32 f32", "out[{0}] = half({1})"),
-    "initial_state": ("f32 u32", "initial[{0}]"),
-    "set_state": ("unit u32 f32", "local_state[{0}] = {1}"),
-    "state": ("f32 u32", "local_state[{0}]"),
-    "read_decay": ("f32 u32", "decay[{0}]"),
-    "read_beta": ("f32 u32", "float(beta[{0}])"),
-    "read_value": ("f32 u32", "float(v[{0}])"),
-    "read_key": ("f32 u32", "float(k[{0}])"),
-    "read_query": ("f32 u32", "float(q[{0}])"),
-    "write_state": ("unit u32 f32", "states[{0}] = {1}"),
-    "save_factor": ("unit u32 f32", "factors[{0}] = {1}"),
-    "write_delta": ("unit u32 f32", "y[{0}] = half({1})"),
     "query_gate": ("f32 u32", "float(query[{0}])"),
-    "sigmoid_tail": ("f32 f32", "float(1 / (1 + precise::exp(abs(half({0})))))"),
+    "precise_half_exp": ("f32 f32", "float(precise::exp(half({0})))"),
     "attended_value": ("f32 u32", "float(attended[{0}])"),
     "put_head": ("unit u32 f32", "y[{0}] = half({1})"),
-    "time_bias": ("f32 u32 u32", "float(a[{0}] + bias[{1}])"),
-    "exp_neg_abs": ("f32 f32", "float(exp(-abs(half({0}))))"),
+    "time_input": ("f32 u32", "float(a[{0}])"),
+    "time_offset": ("f32 u32", "float(bias[{0}])"),
+    "half_exp": ("f32 f32", "float(exp(half({0})))"),
     "logarithm": ("f32 f32", "log({0})"),
     "positive": ("f32 f32", "max({0}, 0.f)"),
     "log_decay": ("f32 u32", "float(log_a[{0}])"),
@@ -69,13 +53,14 @@ CALLS = {
     "beta_input": ("f32 u32", "float(b[{0}])"),
     "put_beta": ("unit u32 f32", "beta[{0}] = half({1})"),
     "neg_inf": ("f32", "-INFINITY"),
-    "logit": ("f32 u32", "float(logits[group.x * width + {0}])"),
+    "logit": ("f32 u32", "float(logits[{0}])"),
     "max_float": ("f32 f32", "simd_max({0})"),
     "min_uint": ("u32 u32", "simd_min({0})"),
     "max_uint": ("u32 u32", "simd_max({0})"),
     "publish_id": ("unit u32 u32", "indices[{0}] = {1}"),
     "shared_id": ("u32 u32", "indices[{0}]"),
-    "save_id": ("unit u32", "ids[group.x] = token_id({0})"),
+    "selection_at": ("u32 u32", "selection_at({0})"),
+    "save_id": ("unit u32 u32", "ids[{0}] = {1}"),
     "copy_new": ("unit u32 u32", "dst[{0}] = rows[{1}]"),
     "copy_old": ("unit u32 u32", "dst[{0}] = old[{1}]"),
     "zero": ("unit u32", "dst[{0}] = 0"),
@@ -101,9 +86,9 @@ CALLS = {
     "expert": ("unit u32 u32", "indices[{0}] = {1}"),
     "weight": ("unit u32 f32", "scores[{0}] = half({1})"),
     "barrier": ("unit", "threadgroup_barrier(mem_flags::mem_threadgroup)"),
-    "score": ("f32 u32", "scores[{0} * steps[1]]"),
+    "score": ("f32 u32", "input[{0}]"),
     "bits": ("u32 f32", "(as_type<uint>({0}) & 0x7fffffffu)"),
-    "write": ("unit u32 u32", "mask[{0}] = uchar({1})"),
+    "write": ("unit u32 u32", "output[{0}] = uchar({1})"),
     "clear": (
         "unit u32",
         "atomic_store_explicit(hist + {0}, 0u, memory_order_relaxed)",
@@ -130,9 +115,6 @@ TOP = """kernel void top_mask(device const float* input [[buffer(0)]],
     device const uint& start [[buffer(1)]], device const uint& stride [[buffer(2)]],
     device const uint* steps [[buffer(3)]], device uchar* output [[buffer(4)]],
     uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
-    uint end = start + group.y + 1;
-    auto scores = input + group.y * steps[0];
-    auto mask = output + group.y * stride;
     threadgroup atomic_uint hist[256];
     threadgroup uint scratch[11];"""
 
@@ -149,11 +131,11 @@ TOKEN = """kernel void top_token(device const half* logits, device uint* ids,
     uint3 group [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]], uint simd [[simdgroup_index_in_threadgroup]]) {
 #ifdef DRAFT_ROWS
-    uint width = selection[1];
-    #define token_id(i) ((i)<uint(selection[0])?(i):uint(selection[2+(i)-selection[0]]))
+    constexpr uint draft = 1;
+    #define selection_at(i) uint(selection[i])
 #else
-    #define token_id(i) (i)
-    constexpr uint width = 248320;
+    constexpr uint draft = 0;
+    #define selection_at(i) 0u
 #endif
     threadgroup float scratch[32];
     threadgroup uint indices[32];"""
@@ -164,36 +146,6 @@ CACHE = """kernel void cache_rows(device const half* old, device const half* row
     constant uint& new_head_stride, constant uint& new_row_stride,
     uint3 gid [[thread_position_in_grid]], uint3 grid [[threads_per_grid]]) {
     uint x = gid.x, y = gid.y, head = gid.z, width = grid.x;"""
-
-ROTATE = """kernel void rotate_heads(device const half* x, device const float* freq,
-    device const uint& offset, device const uint& stride, device half* y,
-    uint lane [[thread_index_in_threadgroup]], uint3 group [[threadgroup_position_in_grid]],
-    uint3 size [[threads_per_threadgroup]], uint3 groups [[threadgroups_per_grid]]) {"""
-
-GDN_GATE = """kernel void gdn_gate(device const half* y, device const half* z,
-    device const half* weight, device half* out, uint3 pos [[thread_position_in_grid]],
-    uint lane [[thread_index_in_simdgroup]]) {"""
-
-GDN_UPDATE = """kernel void gdn_update(device const half* q, device const half* k, device const half* v,
-    device const float* decay, device const half* beta, device const float* initial,
-#ifndef GDN_WINDOW
-    device const uint& count, device const uint& checkpoint,
-#endif
-    device half* y, device float* states,
-#ifdef GDN_FACTORS
-    device float* factors,
-#endif
-    uint3 pos [[thread_position_in_grid]],
-    uint lane [[thread_index_in_simdgroup]]) {
-#ifdef GDN_WINDOW
-    constexpr uint count = GDN_WINDOW, save = count > 1 ? 2 : 0;
-#else
-    uint save = checkpoint != 0;
-#endif
-#ifndef GDN_FACTORS
-    device float* factors = states;
-#endif
-    float local_state[4];"""
 
 ACTIVATION = """kernel void gdn_activation(device const half* log_a, device const half* a,
     device const half* bias, device const half* b, device float* decay, device half* beta,
@@ -217,13 +169,15 @@ ROUTER = """kernel void select_eight(device const half* halves, device uint* ind
 
 
 def bindings(
-    source: str, kernel: str, params: list[str], calls=CALLS, result="unit"
+    source: str, kernel: str, params: list[str], calls=CALLS, result="unit", param_types=None
 ) -> dict[str, tuple[tuple[str, ...], str]]:
-    suffix = r"\s*->\s*u32" if result == "u32" else ""
+    suffix = r"\s*->\s*" + result if result != "unit" else ""
     (header,) = re.findall(
         r"pub\s+fn\s+" + kernel + r"\s*\(([^()]*)\)" + suffix + r"\s*\{", source
     )
-    if "".join(header.split()) != ",".join(f"{name}:u32" for name in params):
+    types = param_types if param_types is not None else ("u32",) * len(params)
+    expected = ",".join(f"{name}:{ty}" for name, ty in zip(params, types))
+    if len(params) != len(types) or "".join(header.split()) != expected:
         raise ValueError("unexpected entry parameters")
     declared = {}
     for name, types, returns in externs(source):
@@ -241,11 +195,24 @@ def externs(source: str):
         yield name, tuple(types), returns or "unit"
 
 
-def mir_entry(path, name, declared):
-    (fn,) = decode(path.read_bytes(), declared)
-    if fn.name != name:
-        raise ValueError(f"expected MIR for {name}")
-    return fn
+def mir_entry(path, name, declared, hints=None):
+    entries = decode(path.read_bytes(), declared)
+    kernels = []
+    for fn in entries:
+        if fn.name == name:
+            kernels.append(fn)
+            continue
+        if hints is None or fn.name in hints:
+            raise ValueError(f"unexpected MIR entry {fn.name} for {name}")
+        if fn.params or fn.result != "u32" or len(fn.steps) != 1:
+            raise ValueError(f"expected u32 constant for {fn.name}")
+        op, literal = fn.steps[0]
+        if op != "return" or not literal.startswith("u32_") or literal == "u32_0":
+            raise ValueError(f"expected positive literal for {fn.name}")
+        hints[fn.name] = int(literal[4:])
+    if len(kernels) != 1:
+        raise ValueError(f"expected one MIR entry for {name}")
+    return kernels[0]
 
 
 def body(
@@ -256,6 +223,8 @@ def body(
     result="unit",
     *,
     metal=True,
+    split_step=0,
+    unroll=None,
 ) -> str:
     reference = isinstance(ir, str)
     if reference:
@@ -286,6 +255,8 @@ def body(
         lines.append("    " * indent + line)
 
     def read(x):
+        if x in ("bool_0", "bool_1"):
+            return "true" if x == "bool_1" else "false"
         if x.startswith("u32_"):
             return x[4:] + "u"
         if x.startswith("f32_"):
@@ -305,8 +276,7 @@ def body(
     folded = set()
     tails = {}
 
-    def split_delta(pc, index, bound, step):
-        # Specialize rows = min(8, count - t) only for complete SIMD tiles.
+    def split_tile(pc, index, bound, step):
         end = ends[pc]
         clamp = ops[pc + 3 : pc + 10]
         if end - pc < 14 or any(len(op) < 2 for op in clamp[:3]):
@@ -381,10 +351,9 @@ def body(
             and update == "add32"
         ):
             if (
-                ir.name == "prompt_delta"
-                and read(bound) == "count"
-                and step == "u32_8"
-                and split_delta(pc, index, bound, step)
+                split_step and step == f"u32_{split_step}"
+                and bound.startswith("v")
+                and split_tile(pc, index, bound, step)
             ):
                 return None
             small = bound.startswith("u32_") and int(bound[4:]) <= 16 * int(step[4:])
@@ -395,8 +364,8 @@ def body(
                 "uint(RPS)",
             ):
                 emit("#pragma clang loop unroll(full)")
-            elif ir.name == "sparse_tiles" and bound == "u32_256" and step == "u32_8":
-                emit("#pragma clang loop unroll_count(8)")
+            elif unroll and bound == f"u32_{unroll[0]}" and step == f"u32_{unroll[1]}":
+                emit(f"#pragma clang loop unroll_count({unroll[2]})")
         return f"for (; {test}; {read(index)} {BINARY[update]}= {read(step)})"
 
     for pc, (op, *args) in enumerate(ops):
@@ -528,23 +497,12 @@ def body(
 
 
 def kernel_bindings(kernel, src):
-    if kernel in TILES:
-        entry, mapping, ops = TILES[kernel]
-        calls = CALLS | ops
-        declared = bindings(src.decode(), kernel, list(mapping), calls)
-        return entry, list(mapping.values()), declared, calls
     entry, params = {
-        "gdn_gate": (GDN_GATE, ["token", "head", "lane"]),
-        "gdn_update": (GDN_UPDATE, ["head", "channel", "lane", "count", "save"]),
-        "rotate_heads": (
-            ROTATE,
-            ["col", "row", "head", "width", "tokens", "offset", "stride"],
-        ),
-        "gdn_activation": (ACTIVATION, ["head", "row"]),
+        "gdn_activation": (ACTIVATION, ["head", "row", "plane"]),
         "gate_heads": (GATE, ["head", "token", "count", "lane"]),
-        "top_mask": (TOP, ["lane", "end", "stride"]),
+        "top_mask": (TOP, ["lane", "row", "start", "stride", "row_stride", "col_stride"]),
         "reduce": (REDUCE, ["lane", "n"]),
-        "top_token": (TOKEN, ["t", "width", "lane", "simd"]),
+        "top_token": (TOKEN, ["t", "row", "lane", "simd", "draft"]),
         "cache_rows": (
             CACHE,
             [
@@ -567,22 +525,12 @@ def kernel_bindings(kernel, src):
         "select_eight": (ROUTER, ["row", "lane"]),
     }[kernel]
     declared = bindings(src.decode(), kernel, params)
-    if kernel == "gdn_gate":
-        params = ["pos.z", "pos.y", "lane"]
-    elif kernel == "gdn_update":
-        params = ["pos.z", "pos.y", "lane", "count", "save"]
-    elif kernel == "rotate_heads":
-        params = [
-            "lane",
-            "group.x",
-            "group.y",
-            "size.x",
-            "groups.x",
-            "offset",
-            "stride",
-        ]
+    if kernel == "top_token":
+        params = ["t", "group.x", "lane", "simd", "draft"]
+    elif kernel == "top_mask":
+        params = ["lane", "group.y", "start", "stride", "steps[0]", "steps[1]"]
     elif kernel == "gdn_activation":
-        params = ["pos.x", "pos.y"]
+        params = ["pos.x", "pos.y", "pos.z"]
     elif kernel == "gate_heads":
         params = ["group.x", "group.y", "groups.y", "lane"]
     return entry, params, declared, CALLS
@@ -591,21 +539,63 @@ def kernel_bindings(kernel, src):
 def generate(source: Path, mir: Path | None, header: bool) -> str:
     src = source.read_bytes()
     kernel = source.stem
-    entry, params, declared, calls = kernel_bindings(kernel, src)
+    template = source.with_suffix(".metal.in")
+    if template.is_file():
+        interfaces = json.loads((source.parent / "bindings.json").read_text())
+        spec = interfaces["kernels"][kernel]
+        matrix = interfaces.get("matrix", False)
+        entry = (MATRIX if matrix else "") + template.read_text()
+        calls = CALLS | (MATH if matrix else {}) | spec["operations"]
+        params = list(spec["params"].values())
+        declared = bindings(src.decode(), kernel, list(spec["params"]), calls)
+    else:
+        entry, params, declared, calls = kernel_bindings(kernel, src)
+
+    def helper(match):
+        name = match[1]
+        spec = interfaces["helpers"][name]
+        mapping, operations = spec["params"], spec["operations"]
+        path = source.parent / "helpers" / f"{name}.rt"
+        data = path.read_bytes()
+        if mir and data != mir.with_name(path.name).read_bytes():
+            raise ValueError(f"stale MIR source for {name}")
+        signature = bindings(data.decode(), name, list(mapping), operations)
+        fn = mir_entry(mir.with_name(f"{name}.mir"), name, signature) if mir else lower(data)
+        return body(fn, list(mapping.values()), signature, operations)
+
+    hints = {}
+    if mir:
+        kernel_ir = mir_entry(mir, kernel, declared, hints)
+    else:
+        pattern = rb"^pub const (\w+): u32 = (\d+);$"
+        hints = {k.decode(): int(v) for k, v in re.findall(pattern, src, re.M)}
+        kernel_ir = lower(re.sub(pattern, b"", src, flags=re.M))
+    fields = set(re.findall(r"@const\((\w+)\)", entry))
+    constants = {name: hints.pop(name) for name in fields}
+    entry = re.sub(r"@const\((\w+)\)", lambda m: str(constants[m[1]]), entry)
+    split_step = hints.pop("split_tile_step", 0)
+    unroll = None
+    if hints:
+        if hints.keys() != {"unroll_bound", "unroll_step", "unroll_count"}:
+            raise ValueError(f"incomplete loop unrolling hints for {kernel}")
+        unroll = (hints["unroll_bound"], hints["unroll_step"], hints["unroll_count"])
+    entry = re.sub(r"@body\((\w+)\)", helper, entry)
     code = (
         "#include <metal_stdlib>\nusing namespace metal;\n"
         + entry
         + "\n"
         + body(
-            mir_entry(mir, kernel, declared) if mir else lower(src),
+            kernel_ir,
             params,
             declared,
             calls,
+            split_step=split_step,
+            unroll=unroll,
         )
         + "\n}"
     )
     if kernel == "top_token":
-        code += "\n#undef token_id"
+        code += "\n#undef selection_at"
     if not header:
         return code
     return (

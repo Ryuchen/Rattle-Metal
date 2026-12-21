@@ -12,12 +12,15 @@ unsafe extern "Rattle" {
     safe fn sum(x: u32) -> u32;
 }
 
-pub fn top_mask(lane: u32, end: u32, stride: u32) {
+pub fn top_mask(lane: u32, row: u32, start: u32, stride: u32, row_stride: u32, col_stride: u32) {
+    let end = start + row + 1;
+    let src = row * row_stride;
+    let dst = row * stride;
     let valid = end / 4;
     if valid <= 512 {
         let mut col = lane;
         while col < stride {
-            write(col, (col < end) as u32);
+            write(dst + col, (col < end) as u32);
             col += 256;
         }
         return;
@@ -25,7 +28,7 @@ pub fn top_mask(lane: u32, end: u32, stride: u32) {
 
     let mut col = valid * 4 + lane;
     while col < stride {
-        write(col, (col < end) as u32);
+        write(dst + col, (col < end) as u32);
         col += 256;
     }
     let mut cutoff = 0u32;
@@ -38,7 +41,7 @@ pub fn top_mask(lane: u32, end: u32, stride: u32) {
         barrier();
         let mut j = lane;
         while j < valid {
-            let key = bits(score(j));
+            let key = bits(score(src + j * col_stride));
             if (key & mask) == cutoff {
                 increment((key >> shift) & 255);
             }
@@ -72,12 +75,12 @@ pub fn top_mask(lane: u32, end: u32, stride: u32) {
     if shared(10) == needed {
         let mut j = lane;
         while j < valid {
-            let hit = (bits(score(j)) >= cutoff) as u32;
+            let hit = (bits(score(src + j * col_stride)) >= cutoff) as u32;
             let base = j * 4;
-            write(base, hit);
-            write(base + 1, hit);
-            write(base + 2, hit);
-            write(base + 3, hit);
+            write(dst + base, hit);
+            write(dst + base + 1, hit);
+            write(dst + base + 2, hit);
+            write(dst + base + 3, hit);
             j += 256;
         }
         return;
@@ -89,7 +92,7 @@ pub fn top_mask(lane: u32, end: u32, stride: u32) {
         let mut key = 0u32;
         let mut tied = 0u32;
         if rev < valid {
-            key = bits(score(valid - 1 - rev));
+            key = bits(score(src + (valid - 1 - rev) * col_stride));
             tied = (key == cutoff) as u32;
         }
         let mut rank = seen + prefix(tied);
@@ -106,10 +109,10 @@ pub fn top_mask(lane: u32, end: u32, stride: u32) {
         if rev < valid {
             let hit = ((key > cutoff) as u32) | (tied & ((rank < needed) as u32));
             let base = (valid - 1 - rev) * 4;
-            write(base, hit);
-            write(base + 1, hit);
-            write(base + 2, hit);
-            write(base + 3, hit);
+            write(dst + base, hit);
+            write(dst + base + 1, hit);
+            write(dst + base + 2, hit);
+            write(dst + base + 3, hit);
         }
         barrier();
         offset += 256;

@@ -1,7 +1,42 @@
 import unittest
 
 from group import body
+from programs import dispatch
 from specialize import Function
+
+
+class Dispatch(unittest.TestCase):
+    def test_specialized_pipeline(self):
+        spec = {"external": True, "arguments": ["dest"]}
+        slots = {"bind_input": (("u32",), "unit"), "use_dest": ((), "unit"), "launch": (("u32",) * 6, "unit")}
+        fn = Function(
+            "score", ("u32",) * 3, "unit",
+            [
+                ("invoke", "3", "bind_input", "u32_0"),
+                ("invoke", "4", "use_dest"),
+                ("add32", "5", "v1", "u32_7", "u32"),
+                ("div32", "6", "v5", "u32_8", "u32"),
+                ("add32", "7", "v0", "u32_7", "u32"),
+                ("div32", "8", "v7", "u32_8", "u32"),
+                ("invoke", "9", "launch", "v6", "v8", "u32_1", "v2", "u32_1", "u32_1"),
+                ("return", "unit_0"),
+            ],
+            ("u32",) * 3 + ("unit", "unit") + ("u32",) * 4 + ("unit",),
+        )
+        args = ["rows", "columns", "lanes"]
+        lines = dispatch(fn, args, slots, spec)
+        self.assertEqual(lines[2], """    step.bindings.push_back(in(0u));
+    step.bindings.push_back(dest);
+    auto v5 = (columns + 7u);
+    auto v6 = (v5 / 8u);
+    auto v7 = (rows + 7u);
+    auto v8 = (v7 / 8u);
+    step.groups={v6,v8,1u}; step.threads={lanes,1u,1u};""")
+        with self.assertRaisesRegex(ValueError, "invalid slot"):
+            dispatch(fn, args, slots, {"external": True})
+        fn.steps[-2] = fn.steps[-2][:-1]
+        with self.assertRaisesRegex(ValueError, "three dimensions"):
+            dispatch(fn, args, slots, spec)
 
 
 class MetalLoops(unittest.TestCase):

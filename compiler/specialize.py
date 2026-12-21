@@ -13,6 +13,7 @@ WIDTH = {
     "u8": 8,
     "u16": 16,
     "u64": 64,
+    "f64": 64,
     "ptr": 64,
     "raw": 64,
     "u32": 32,
@@ -765,7 +766,7 @@ def specialize(
         if storage:
             raise ValueError("unterminated struct storage")
         result = resolve(fn.result)
-        if result not in SCALARS | {"unit"} and result not in layouts:
+        if result not in SCALARS | {"unit", "f32"} and result not in layouts:
             raise ValueError("unknown result layout")
         return replace(
             fn,

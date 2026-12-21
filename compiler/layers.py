@@ -22,15 +22,19 @@ def read_plan(source, mir):
         r"pub\s+fn\s+" + name + r"\s*\(([^()]*)\)\s*(?:->\s*(\w+))?\s*\{", src
     )
     kind = result or "unit"
-    params = [arg.split(":")[0].strip() for arg in header.split(",")]
+    parameters = header.split(",") if header.strip() else []
+    params = [arg.split(":")[0].strip() for arg in parameters]
     calls = {}
     for symbol, args, result in externs(src):
-        if set(args) - {"u32"} or result not in {"unit", "u32"}:
+        if set(args) - arm64.CALLBACK_TYPES or result not in arm64.CALLBACK_TYPES | {"unit"}:
             raise ValueError(f"invalid layer operation {symbol}")
         calls[symbol] = (" ".join((result, *args)), "")
-    declared = bindings(src, name, params, calls, kind)
+    types = tuple(arg.split(":")[1].strip() for arg in parameters)
+    if set(types) - {"u32", "u64"} or kind not in ("u32", "u64", "unit"):
+        raise ValueError(f"invalid scalar signature for {name}")
+    declared = bindings(src, name, params, calls, kind, types)
     fn = mir_entry(mir, name, declared)
-    if fn.params != ("u32",) * len(params) or fn.result != kind:
+    if fn.params != types or fn.result != kind:
         raise ValueError(f"wrong entry signature for {name}")
     return fn, params, declared
 
@@ -39,6 +43,12 @@ def bridge(fn, params, declared, direct, contracts, types):
     name = fn.name
     if unknown := contracts.keys() - {name} - declared.keys():
         raise ValueError(f"unknown handle signatures in {name}: {unknown}")
+    wide = any(
+        ty in ("u64", "f64")
+        for args, result in declared.values()
+        for ty in (*args, result)
+    )
+    word = "uint64_t" if wide else "unsigned"
     slots = Counter()
     setup = []
     arity = 0
@@ -72,6 +82,10 @@ def bridge(fn, params, declared, direct, contracts, types):
             continue
         symbol = args[1]
         fields, result = declared[symbol]
+        if symbol in arm64.PLAN_INTRINSICS:
+            if arm64.PLAN_INTRINSICS[symbol][0] != (fields, result):
+                raise ValueError(f"wrong intrinsic signature for {symbol}")
+            continue
         if direct.get(symbol) == (fields, result):
             continue
         index = len(cases)
@@ -80,12 +94,23 @@ def bridge(fn, params, declared, direct, contracts, types):
         arity = max(arity, len(fields))
         if len(fields) > 6:
             raise ValueError(f"too many callback arguments for {symbol}")
-        arguments = [
-            f"rt_{kind}.get(rt{i})" if kind != "-" else f"rt{i}"
-            for i, kind in enumerate(handles)
-        ]
+        arguments = []
+        for i, (kind, ty) in enumerate(zip(handles, fields)):
+            if ty in ("u64", "f64"):
+                if kind != "-":
+                    raise ValueError("wide values cannot index handles")
+                arguments.append(f"std::bit_cast<double>(rt{i})" if ty == "f64" else f"rt{i}")
+            elif kind != "-":
+                arguments.append(f"rt_{kind}.get(rt{i})")
+            else:
+                arguments.append(f"unsigned(rt{i})" if wide else f"rt{i}")
         expr = f"{symbol}({', '.join(arguments)})"
-        if out != "-":
+        if result in ("u64", "f64"):
+            if out != "-":
+                raise ValueError("wide result cannot be a handle")
+            if result == "f64":
+                expr = f"std::bit_cast<uint64_t>(double({expr}))"
+        elif out != "-":
             expr = save(out, expr)
         stmt = f"{expr}; return 0;" if result == "unit" else f"return {expr};"
         cases.append(f"        case {index}: {stmt}")
@@ -97,13 +122,15 @@ def bridge(fn, params, declared, direct, contracts, types):
     if not callbacks:
         if slots or output != "-":
             raise ValueError(f"pure scalar plan {name} cannot accept handles")
-        args = ", ".join("unsigned" for _ in params)
-        ret = "void" if fn.result == "unit" else "unsigned"
+        scalar = {"u32": "unsigned", "u64": "uint64_t", "unit": "void"}
+        args = ", ".join(scalar[t] for t in fn.params)
+        ret = scalar[fn.result]
         return f'extern "C" {ret} {symbol}({args});', "", callbacks
     args = "void*, const unsigned*, Dispatch"
-    code.append("    const unsigned rt_args[] = {" + ", ".join(values) + "};")
-    fields = ", ".join(f"unsigned rt{i}" if i < arity else "unsigned" for i in range(6))
-    code.append(f"    auto rt_call = [&](unsigned rt_op, {fields}) -> unsigned {{")
+    if values:
+        code.append("    const unsigned rt_args[] = {" + ", ".join(values) + "};")
+    fields = ", ".join(f"{word} rt{i}" if i < arity else word for i in range(6))
+    code.append(f"    auto rt_call = [&](unsigned rt_op, {fields}) -> {word} {{")
     code.append("        switch (rt_op) {")
     code.extend(cases)
     code.extend(
@@ -113,7 +140,8 @@ def bridge(fn, params, declared, direct, contracts, types):
             "    };",
         ]
     )
-    expr = f"rattle::run(rattle::{symbol}, rt_args, rt_call)"
+    data = "rt_args" if values else "nullptr"
+    expr = f"rattle::run(rattle::{symbol}, {data}, rt_call)"
     if output != "-":
         if output not in slots:
             raise ValueError(f"missing result storage for {name}")
@@ -134,6 +162,40 @@ def sources(engine):
     )
 
 
+def constants(source):
+    lines = ["#pragma once", "namespace rattle::model {"]
+    names = set()
+    scalars = {}
+    for line in source.read_text().splitlines():
+        if not line.strip() or line.startswith("//"):
+            continue
+        decl = re.fullmatch(r"pub const (\w+): (u32|&str|\[(?:&str|u32); (\d+)\]) = (.+);", line)
+        if not decl or decl[1] in names:
+            raise ValueError(f"invalid public constant: {line}")
+        name, kind, count, literal = decl.groups()
+        names.add(name)
+        value = json.loads(literal)
+        if kind == "u32" and type(value) is int and 0 <= value < 2**32:
+            scalars[name] = value
+            lines.append(f"inline constexpr unsigned {name}={value}u;")
+        elif kind == "&str" and isinstance(value, str):
+            lines.append(f"inline constexpr char {name}[]={json.dumps(value)};")
+        elif count and isinstance(value, list) and len(value) == int(count):
+            if kind.startswith("[u32"):
+                if not all(type(v) is int and 0 <= v < 2**32 for v in value):
+                    raise ValueError(f"invalid unsigned array: {name}")
+                items = ",".join(f"{v}u" for v in value)
+                lines.append(f"inline constexpr unsigned {name}[]={{{items}}};")
+                continue
+            if not all(isinstance(v, str) for v in value):
+                raise ValueError(f"invalid string array: {name}")
+            items = ",".join(map(json.dumps, value))
+            lines.append(f"inline constexpr const char* {name}[]={{{items}}};")
+        else:
+            raise ValueError(f"invalid value for {name}")
+    return "\n".join(lines + ["}", ""]), scalars
+
+
 def generate(engine, mir, out):
     config = json.loads((engine / "handles.json").read_text())
     plans = {}
@@ -148,7 +210,7 @@ def generate(engine, mir, out):
             raise ValueError(f"stale MIR source for {name}")
         if src.parent.name in ("layers", "state"):
             plans[name] = read_plan(src, mir / f"{name}.mir")
-        elif src.parent.name != "decode":
+        elif src not in (engine / "dispatch.rt", engine / "constants.rt") and src.parent.name not in ("decode", "helpers"):
             kernels.append(src)
     if extra := config["plans"].keys() - plans.keys():
         raise ValueError(f"unknown plans: {extra}")
@@ -159,6 +221,8 @@ def generate(engine, mir, out):
     }
     target = out / "rattle"
     target.mkdir(parents=True, exist_ok=True)
+    header, scalars = constants(engine / "constants.rt")
+    (target / "constants.h").write_text(header)
     entries = ["#pragma once", '#include "host.h"', "namespace rattle {"]
     assembly = []
     for name, (fn, params, declared) in plans.items():
@@ -178,12 +242,15 @@ def generate(engine, mir, out):
         "// Generated by Rattle-Metal for Darwin ARM64\n" + "\n".join(assembly)
     )
     dispatch = json.loads((engine / "dispatch.json").read_text())
-    wrapped = {key for name, spec in dispatch.items() for key in spec.get("bodies", [name])}
+    wrapped = {key for name, spec in dispatch.items() if not spec.get("external") and "encoder" not in spec for key in spec.get("bodies", [name])}
+    library = json.loads((engine / "metal/library.json").read_text())
+    interfaces = json.loads((engine / "metal/bindings.json").read_text())
+    wrapped.update(library["helpers"])
     bodies = {}
-    (target / "decode.h").write_text(
-        fragments.generate(mir, engine / "kernels/decode", bodies, wrapped) + "\n"
-    )
-    (target / "programs.h").write_text(programs.generate(dispatch, mir, bodies))
+    fragments.generate(mir, engine / "kernels/decode", bodies)
+    offline = {"ane_hybrid": target / "ane_hybrid.metal"}
+    (target / "decode.h").write_text(programs.specializations(engine / "metal", bodies, wrapped, offline, scalars))
+    (target / "programs.h").write_text(programs.generate(dispatch, mir, bodies, library, interfaces))
     for src in kernels:
         (out / (src.stem + ".h")).write_text(
             group.generate(src, mir / (src.stem + ".mir"), True) + "\n"

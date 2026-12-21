@@ -134,8 +134,8 @@ static void check_fusion(const NS::SharedPtr<MTL::ComputePipelineState>& candida
 }
 
 static void benchmark() {
-    auto pick = native::qsa_library().pipeline("choose_blocks");
-    auto mask = native::qsa_library().pipeline("causal_mask");
+    auto pick = native::program::choose_blocks(1).kernel;
+    auto mask = native::program::causal_mask(1).kernel;
     auto device = pick->device();
     auto queue = NS::TransferPtr(device->newCommandQueue());
     for (auto [rows, start] : vector<pair<unsigned, unsigned>>{
@@ -233,6 +233,8 @@ int main(int argc, char** argv) {
             throw runtime_error("expected two full decode graph replays");
         return make_pair(std::move(hidden), std::move(logits));
     };
+    original_pick = native::program::choose_blocks(1).kernel.get();
+    original_mask = native::program::causal_mask(1).kernel.get();
     original = true;
     auto baseline = run();
     unsigned calls = old_masks;

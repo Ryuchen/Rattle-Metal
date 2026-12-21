@@ -11,7 +11,7 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-for src in "$engine"/layers/*.rt "$engine"/kernels/*.rt "$engine"/kernels/tiles/*.rt "$engine"/kernels/decode/*.rt state/*.rt kernels/accepted_history.rt kernels/gate_heads.rt kernels/gdn_activation.rt; do
+for src in "$engine"/constants.rt "$engine"/dispatch.rt "$engine"/layers/*.rt "$engine"/kernels/*.rt "$engine"/kernels/tiles/*.rt "$engine"/kernels/tiles/helpers/*.rt "$engine"/kernels/decode/*.rt state/*.rt kernels/accepted_history.rt kernels/gate_heads.rt kernels/gdn_activation.rt; do
     name=$(basename "$src")
     if [ -e "$tmp/$name" ]; then echo "Duplicate source $name" >&2; exit 1; fi
     cp "$src" "$tmp/$name"

@@ -93,8 +93,10 @@ class Reader:
             return "raw"
         if tag in (0, 1, 2, 3, 5):
             return {0: "unit", 1: "bool", 2: "usize", 3: "isize", 5: "ptr"}[tag]
-        if tag == 7 and self.number() == 0:
-            return "f32"
+        if tag == 7:
+            precision = self.number()
+            if precision in (0, 1):
+                return ("f32", "f64")[precision]
         if tag == 6:
             kind = self.number()
             if kind in INTEGERS:
@@ -268,11 +270,11 @@ class Reader:
                 raise ValueError(f"unsupported binary operator {op}")
             mode = self.number() if op < 5 or op in (14, 15) else 0
             ty = self.ty()
-            if ty == "f32":
+            if ty in ("f32", "f64"):
                 if op < 4 and mode == 0:
                     names[op] = ("fadd", "fsub", "fmul", "fdiv")[op]
                 elif not 21 <= op <= 26:
-                    raise ValueError(f"unsupported f32 operation {op}, mode {mode}")
+                    raise ValueError(f"unsupported {ty} operation {op}, mode {mode}")
             elif mode != 0:
                 raise ValueError("expected strict integer arithmetic")
             elif (
@@ -441,20 +443,31 @@ class Reader:
         )
 
 
-def foreign_id(crate: str, name: str) -> str:
+def item_id(*path: str) -> str:
     # Rattle compiler/base/src/item.rt hashes each path component with a delimiter.
     value = 0xCBF29CE484222325
-    for byte in crate.encode() + b"\xffextern-" + name.encode() + b"\xff":
+    for byte in b"\xff".join(part.encode() for part in path) + b"\xff":
         value = (value ^ byte) * 0x100000001B3 & MASK
     return str(value)
 
 
 def bind_foreign(fn: Function, crate: str, imports: dict):
-    foreign = {foreign_id(crate, key): key for key in imports}
+    foreign = {item_id(crate, "extern-" + key): key for key in imports}
+    wrapping = {
+        item_id("core", "num", "unsigned", "arithmetic", "impl-u64", op): op
+        for op in ("wrapping_mul", "wrapping_add")
+    }
     for pc, step in enumerate(fn.steps):
-        if step[0] != "apply" or step[2] not in foreign:
+        if step[0] != "apply":
             continue
         _, dst, target, *args = step
+        if target in wrapping:
+            if len(args) != 2 or at(fn.locals, dst) != "u64":
+                raise ValueError("invalid u64 arithmetic signature")
+            fn.steps[pc] = (wrapping[target], dst, *args, "u64")
+            continue
+        if target not in foreign:
+            continue
         name = foreign[target]
         types = tuple(
             at(fn.locals, arg[1:]) if arg.startswith("v") else arg.split("_")[0]
@@ -487,7 +500,7 @@ def decode(data: bytes, imports: dict | None = None) -> list[Function]:
             item = Reader(unit.take(unit.number(4)))
             if functions_first:
                 fn = item.function(name)
-                if imports:
+                if imports is not None:
                     bind_foreign(fn, path[0], imports)
                 functions[ident] = fn
             else:

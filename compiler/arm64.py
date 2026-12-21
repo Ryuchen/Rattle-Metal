@@ -21,6 +21,13 @@ from specialize import (
 
 COMPARE = {"lt": "lo", "le": "ls", "gt": "hi", "ge": "hs", "eq": "eq", "ne": "ne"}
 LOGIC = {"and": "and", "or": "orr", "xor": "eor"}
+CALLBACK_TYPES = {"u32", "u64", "f64"}
+HALF_BITS = ("fcvt h0, s0", "fmov w0, s0", "uxth w0, w0")
+PLAN_INTRINSICS = {
+    "half_from_f32_bits": ((("u32",), "u32"), ("fmov s0, w0", *HALF_BITS)),
+    "half_via_f32": ((("f64",), "u32"), ("fcvt s0, d0", *HALF_BITS)),
+    "root_f32": ((("f64",), "f64"), ("fcvt s0, d0", "fsqrt s0, s0", "fcvt d0, s0")),
+}
 RUNTIME = {
     "page_size": ((), "u32"),
     "emit": (("u32",), "u32"),
@@ -318,7 +325,8 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
         if pages:
             emit(f"sub x{reg}, x{reg}, #{pages}, lsl #12")
 
-    def arguments(params, operands=None, position=0):
+    def arguments(params, operands=None, position=0, *, callback=False):
+        fp = 0
         for i, kind in enumerate(params):
             value = operands[i] if operands is not None else f"v{i}"
             if kind == "unit":
@@ -326,6 +334,16 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
                     put(str(i), kind)
                 else:
                     get(value, 9, kind)
+            elif kind == "f64" and not callback:
+                if fp >= 8:
+                    raise ValueError("stack parameters are not supported")
+                if operands is None:
+                    emit(f"fmov x9, d{fp}")
+                    put(str(i), kind)
+                else:
+                    get(value, 9, kind)
+                    emit(f"fmov d{fp}, x9")
+                fp += 1
             elif kind in SCALARS:
                 if position >= 8:
                     raise ValueError("stack parameters are not supported")
@@ -376,7 +394,7 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
             emit("cbz w9, " + jump(0, True))
         elif op == "case":
             kind = get(args[0], 9)
-            if kind not in SCALARS - POINTERS:
+            if kind not in SCALARS - POINTERS - {"f64"}:
                 raise ValueError("invalid switch operand")
             branches.append(label)
             branch(label + "_else", True)
@@ -507,7 +525,7 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
                 put(dst, kind)
         elif op == "not":
             dst, value, kind = args
-            if kind not in SCALARS - POINTERS:
+            if kind not in SCALARS - POINTERS - {"f64"}:
                 raise ValueError("expected integer or bool")
             get(value, 9, kind)
             reg = register(kind, 9)
@@ -532,7 +550,13 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
                     "byte": ("u32", "u8"),
                     "flag": ("bool", "u32"),
                 }[op]
-            numeric = SCALARS - POINTERS
+            if op == "cast" and source == "u32" and target == "f64":
+                get(operand, 9, source)
+                emit("ucvtf d0, w9")
+                emit("fmov x9, d0")
+                put(dst, target)
+                continue
+            numeric = SCALARS - POINTERS - {"f64"}
             if source not in numeric or target not in numeric - {"bool"}:
                 raise ValueError(f"unsupported conversion {source} to {target}")
             get(operand, 9, source)
@@ -637,17 +661,17 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
             if len(params) != len(operands):
                 raise ValueError("invalid call arity")
             if callbacks and pc in callbacks:
-                if set(params) - {"u32"} or result not in {"unit", "u32"}:
+                if set(params) - CALLBACK_TYPES or result not in CALLBACK_TYPES | {"unit"}:
                     raise ValueError("invalid plan callback signature")
-                arguments(params, operands, 2)
+                arguments(params, operands, 2, callback=True)
                 for i in range(len(params) + 2, 8):
                     emit(f"mov w{i}, wzr")
                 emit(f"ldr x0, {slot('context')}")
                 emit(f"mov w1, #{callbacks[pc]}")
                 emit(f"ldr x16, {slot('callback')}")
                 emit("blr x16")
-                # Bit 32 signals a pending host exception. Never unwind through the plan.
-                emit(f"tbnz x0, #32, L_{fn.name}_return")
+                # The second return register carries exceptions independently of FP64 bits.
+                emit(f"cbnz x1, L_{fn.name}_return")
                 put(dst, result, 0)
                 continue
             arguments(params, operands)
@@ -659,7 +683,16 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
                 shape = fn.aggregates[int(dst)][0]
                 if shape.size > 16:
                     buffer_address(8, shape.size)
-            emit("bl _rattle_" + name)
+            if callbacks is not None and name in PLAN_INTRINSICS:
+                signature, instructions = PLAN_INTRINSICS[name]
+                if (params, result) != signature:
+                    raise ValueError(f"wrong intrinsic signature for {name}")
+                for instruction in instructions:
+                    emit(instruction)
+            else:
+                emit("bl _rattle_" + name)
+            if result == "f64":
+                emit("fmov x0, d0")
             if aggregate:
                 transfer(dst, result, 0, outgoing=False, result=True)
             else:
@@ -667,6 +700,8 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
         elif op == "return":
             if fn.result in SCALARS | {"unit"}:
                 get(args[0], 0, fn.result)
+                if fn.result == "f64":
+                    emit("fmov d0, x0")
                 extend_argument(fn.result, 0)
             else:
                 if not args[0].startswith("v"):
@@ -684,6 +719,21 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
                     raise ValueError("expected integer shift amount")
             else:
                 get(y, 10, kind)
+            if kind == "f64":
+                emit("fmov d0, x9")
+                emit("fmov d1, x10")
+                if op in COMPARE:
+                    condition = {"lt": "mi", "le": "ls"}.get(op, op)
+                    emit("fcmp d0, d1")
+                    emit(f"cset w9, {condition}")
+                    put(dst, "bool")
+                elif op in ("fadd", "fsub", "fmul", "fdiv"):
+                    emit(f"{op} d0, d0, d1")
+                    emit("fmov x9, d0")
+                    put(dst, kind)
+                else:
+                    raise ValueError(f"unsupported f64 instruction {op}")
+                continue
             signed = kind.startswith("i")
             arithmetic = op in ("advance", "sub", "mul")
             if signed and WIDTH[kind] < 64 and (arithmetic or op in COMPARE):
@@ -714,7 +764,7 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
                     emit("b.vs " + trap)
                 put(dst, kind)
                 continue
-            if op in LOGIC and kind in SCALARS - POINTERS:
+            if op in LOGIC and kind in SCALARS - POINTERS - {"f64"}:
                 emit(f"{LOGIC[op]} x9, x9, x10")
                 put(dst, kind)
                 continue
@@ -735,6 +785,8 @@ def assembly(fn: Function, signatures: dict, statics=(), *, callbacks=None) -> s
                 emit("umull x9, w9, w10")
                 emit("lsr x11, x9, #32")
                 emit("cbnz x11, " + trap)
+            elif op in ("wrapping_mul", "wrapping_add") and kind == "u64":
+                emit(f"{op.removeprefix('wrapping_')} x9, x9, x10")
             elif op == "mul" and kind in ("usize", "u64"):
                 emit("umulh x11, x9, x10")
                 emit("cbnz x11, " + trap)

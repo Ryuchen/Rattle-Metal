@@ -16,7 +16,7 @@ done
 xcrun clang++ -std=c++20 -arch arm64 -Wall -Wextra -Werror tests/layers.cpp "$out/layer.o" "$out/gdn.o" "$out/attention.o" \
     "$out/layout.o" "$out/stack.o" "$out/restore.o" "$out/mix_layout.o" "$out/gemm_layout.o" \
     "$out/draft.o" "$out/graph_action.o" "$out/partitions.o" "$out/verification_depth.o" \
-    "$out/sample_token.o" "$out/confirm_token.o" "$out/generation_window.o" "$out/graph_slot.o" \
+    "$out/sample_token.o" "$out/sample_adjust.o" "$out/sample_mass.o" "$out/confirm_token.o" "$out/generation_window.o" "$out/graph_slot.o" \
     "$out/prefill.o" "$out/checkpoint.o" "$out/proposal_window.o" "$out/draft_chain.o" \
     "$out/graph_slots.o" "$out/graph_fence.o" "$out/graph_unpack.o" "$out/model_pass.o" \
     "$out/router_layout.o" "$out/attention_dispatch.o" "$out/decode_round.o" \
