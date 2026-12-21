@@ -44,6 +44,9 @@ void rattle_record_lookup(unsigned n, unsigned accepted) {
     events.push_back("lookup " + to_string(accepted) + "/" + to_string(n));
 }
 void rattle_observe_rows(unsigned n) { events.push_back("observe " + to_string(n)); }
+void rattle_record_depth(unsigned i, unsigned hit) {
+    events.push_back("depth " + to_string(i) + "/" + to_string(hit));
+}
 void rattle_record_acceptance(unsigned n, unsigned accepted) {
     events.push_back("accept " + to_string(accepted) + "/" + to_string(n));
 }
@@ -505,7 +508,7 @@ int main() {
     events.clear();
     assert(rattle_proposal_window(3, 0, 3, 1, 0, 0, 0, 0) == 0);
     assert(rattle_proposal_window(3, 3, 3, 1, 0, 0, 0, 1) == 0);
-    assert(events == Trace({"lookup 3", "defer", "lookup 3", "merge", "mtp", "queue 0", "queue 1", "queue 2", "evaluate"}) && guesses == 2);
+    assert(events == Trace({"lookup 3", "defer", "lookup 3", "merge", "mtp", "publish", "queue 0", "queue 1", "queue 2", "evaluate"}) && guesses == 2);
     events.clear();
     lookup_result = 2;
     assert(rattle_proposal_window(3, 0, 3, 1, 0, 1, 0, 1) == 2);

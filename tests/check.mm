@@ -11,7 +11,7 @@
 using namespace std;
 using Half = _Float16;
 
-void check_argmax(GPU& gpu) {
+void check_argmax(GPU& gpu, bool partitioned) {
     constexpr unsigned width = 248320;
     vector<Half> logits(width * 4, -7);
     logits[width + 31] = logits[width + 1024] = 2;
@@ -23,6 +23,24 @@ void check_argmax(GPU& gpu) {
     auto out = gpu.output(4 * sizeof(unsigned));
     gpu.run(@"top_token", {4, 1, 1}, 1024, {gpu.input(logits), out});
     compare("argmax", out, expected);
+    if (partitioned) {
+        auto pairs = gpu.output(4 * 32 * 2 * sizeof(unsigned));
+        gpu.run(@"top_token", {4, 32, 1}, 1024, {gpu.input(logits), pairs});
+        auto values = static_cast<const unsigned*>(pairs.contents);
+        for (unsigned row = 0; row < 4; ++row) {
+            for (unsigned part = 0; part < 32; ++part) {
+                unsigned id = 1024 * part;
+                for (unsigned i = id; i < width; i += 1024 * 32)
+                    for (unsigned j = i; j < min(i + 1024, width); ++j)
+                        if (logits[row * width + j] > logits[row * width + id]) id = j;
+                unsigned slot = (row * 32 + part) * 2;
+                float score;
+                memcpy(&score, values + slot + 1, sizeof(float));
+                if (values[slot] != id || score != logits[row * width + id])
+                    throw runtime_error("Partition argmax mismatch");
+            }
+        }
+    }
     puts("PASS argmax: full vocabulary, ties within and across SIMD groups");
 }
 
@@ -301,19 +319,19 @@ int main(int argc, char** argv) {
                 gpu.run(@"causal_mask", {1, n, 1}, 512, {gpu.input(blocks), gpu.scalar(start), gpu.scalar(stride), out});
                 compare("QSA start=" + to_string(start) + " rows=" + to_string(n), out, expected);
             });
-            auto check = [](GPU& device) {
-                check_argmax(device);
+            auto check = [](GPU& device, bool partitioned) {
+                check_argmax(device, partitioned);
                 check_routing(device);
                 check_cache(device);
                 check_quant(device);
                 check_rollback(device);
             };
-            check(gpu);
+            check(gpu, false);
             bool layers = argc > 1 && string(argv[1]) == "--layers";
             for (int i = layers ? 2 : 1; i < argc; ++i) {
                 printf("Generated kernels: %s\n", argv[i]);
                 GPU generated([NSString stringWithUTF8String:argv[i]]);
-                check(generated);
+                check(generated, true);
                 check_gates(generated);
                 if (layers) {
                     check_layer_kernels(generated);

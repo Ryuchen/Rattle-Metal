@@ -61,6 +61,7 @@ CALLS = {
     "publish_id": ("unit u32 u32", "indices[{0}] = {1}"),
     "shared_id": ("u32 u32", "indices[{0}]"),
     "selection_at": ("u32 u32", "selection_at({0})"),
+    "save_score": ("unit u32 f32", "ids[{0}] = as_type<uint>({1})"),
     "save_id": ("unit u32 u32", "ids[{0}] = {1}"),
     "copy_new": ("unit u32 u32", "dst[{0}] = rows[{1}]"),
     "copy_old": ("unit u32 u32", "dst[{0}] = old[{1}]"),
@@ -126,6 +127,7 @@ REDUCE = """kernel void reduce(device const half* halves [[buffer(0)]],
 
 
 TOKEN = """kernel void top_token(device const half* logits, device uint* ids,
+    uint3 grid [[threadgroups_per_grid]],
 #ifdef DRAFT_ROWS
     device const int* selection,
 #endif
@@ -512,7 +514,7 @@ def kernel_bindings(kernel, src):
         "gate_heads": (GATE, ["head", "token", "count", "lane"]),
         "top_mask": (TOP, ["lane", "row", "start", "stride", "row_stride", "col_stride"]),
         "reduce": (REDUCE, ["lane", "n"]),
-        "top_token": (TOKEN, ["t", "row", "lane", "simd", "draft", "span"]),
+        "top_token": (TOKEN, ["t", "row", "lane", "simd", "draft", "span", "part", "parts"]),
         "cache_rows": (
             CACHE,
             [
@@ -537,6 +539,7 @@ def kernel_bindings(kernel, src):
     declared = bindings(src.decode(), kernel, params)
     if kernel == "top_token":
         params[1] = "group.x"
+        params[-2:] = ["group.y", "grid.y"]
     elif kernel == "top_mask":
         params = ["lane", "group.y", "start", "stride", "steps[0]", "steps[1]"]
     elif kernel == "gdn_activation":
