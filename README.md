@@ -2,9 +2,20 @@
 
 Write an operator in [Rattle](https://github.com/anthropics/rattle), generate Metal code, and compare the result with a CPU implementation on Apple Silicon. Rattle-Metal also compiles a subset of Rattle's intermediate representation (MIR) into native ARM64 executables and Mach-O objects.
 
-**[v0.1.0](https://github.com/Ryuchen/Rattle-Metal/releases/tag/v0.1.0) is an experimental preview.** The project is independent of Anthropic. It uses the upstream reference frontend and [AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt) to check selected properties. Native compiler self-hosting on macOS and full standard library code generation are still in progress.
+**[v0.1.0](https://github.com/Ryuchen/Rattle-Metal/releases/tag/v0.1.0) is an experimental preview.** The project is independent of Anthropic. It uses the upstream reference frontend and [AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt) to check selected properties. The [Linux bootstrap](#bootstrap-results) is reproducible. Native Darwin self-hosting and full standard library code generation remain incomplete.
 
-[Quick start](#quick-start) · [Kernel walkthrough](#kernel-walkthrough) · [Verification scope](#verification-scope) · [ARM64 backend](#arm64-backend) · [Bootstrap results](#bootstrap-results) · [Gabbro integration](#gabbro-integration)
+[Quick start](#quick-start) · [Kernel walkthrough](#kernel-walkthrough) · [Verification scope](#verification-scope) · [ARM64 backend](#arm64-backend) · [Bootstrap results](#bootstrap-results) · [Gabbro integration](#gabbro-integration) · [Speculative decoding](#speculative-decoding) · [Roadmap](ROADMAP.md)
+
+## Status on develop
+
+The current backend generates code for all 40 layers of [Gabbro's Qwen4-35B-A3B engine](https://github.com/Ryuchen/Gabbro/tree/develop). The two projects share a build boundary. Gabbro owns the model-specific Rattle sources and ships the generated code. Rattle-Metal supplies the compiler, shared kernels, state functions and integration tests.
+
+| Goal | What runs today |
+| --- | --- |
+| Develop a kernel on macOS | Generate Metal from Rattle, inspect the dispatch layout and compare GPU output with independent CPU examples. Start with the [mask walkthrough](#kernel-walkthrough). |
+| Build a model execution plan | Translate packed MIR into Darwin ARM64 plans, C++ callback bindings and Metal code. The [layer workflow](#generate-the-qwen4-layer-plans) still uses the upstream Linux Stage 5 compiler to export MIR. |
+| Check speculative execution | Exercise native MTP, segmented DFlash2 verification and joint DMTP verification in [ARM64 dispatch tests](tests/layers.cpp). Gabbro runs the model with real weights. |
+| Build the compiler itself | Linux Stages 4 and 5 match byte for byte. The Darwin backend emits selected library and compiler entry points. It cannot yet rebuild the full compiler. |
 
 ## Quick start
 
@@ -110,7 +121,7 @@ The [proofs](proofs/src) contain 21 properties and three helper definitions. The
 | Operator | Property checked by AnTT | Device test |
 | --- | --- | --- |
 | QSA causal mask | Complete blocks and the tail write disjoint, in-bounds regions | 52 cases including the 2,048-token boundary, four tail lengths, and rows up to 262,144 positions |
-| [Argmax](kernels/top_token.rt) | Higher rank wins, ties favor the lower ID, and maxima can be regrouped | Four rows of 248,320 candidates with ties within and across SIMD groups |
+| [Argmax](kernels/top_token.rt) | Higher rank wins, ties favor the lower ID, and maxima can be regrouped | Four rows of 248,320 candidates, SIMD ties and partitioned score and index reductions |
 | [MoE routing](kernels/select_eight.rt) | A nonzero 32-bit key orders probability bits and favors larger IDs on ties | Top 8 of 256, including expert order, cutoff ties, and normalized FP16 weights |
 | [KV cache](kernels/cache_rows.rt) | Append ranges, per-head indices, and storage bounds for widths 136 and 256 | Two heads, growth, copying, and in-place writes |
 | [INT8 KV packing](kernels/kv_pack.rt) | Group and scale offsets, clamping, and round-to-even behavior at half steps | Byte comparisons on four rows, including signed values, zeros, ties, and minimum scales |
@@ -259,7 +270,7 @@ A `T *` argument transfers ownership. A `T **` argument borrows the handle. Rele
 
 ## Gabbro integration
 
-This optional workflow requires a compatible [Gabbro](https://github.com/Ryuchen/Gabbro) checkout at `../Gabbro` with the generated operators and replay APIs. Check compatibility with `make verify-header` before running integration tests. The standalone tests above work without this checkout.
+Use sibling checkouts of the `develop` branches with [Gabbro](https://github.com/Ryuchen/Gabbro/tree/develop) at `../Gabbro`. The integration results below use Gabbro `5efeb4c1` and Rattle-Metal `557337d`. Check compatibility with `make verify-header` before running integration tests. The standalone tests above work without this checkout.
 
 ```sh
 make headers
@@ -274,7 +285,7 @@ make model MODEL=/path/to/qwen4
 
 ### Generate the Qwen4 layer plans
 
-The 233 model and runtime programs in `Gabbro/engine/layers` describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The stack runs all 40 Qwen4 layers, including five DFlash taps. The restore plan rolls the PLE window and 30 GDN states back to the accepted prefix.
+The 235 model and runtime programs in `Gabbro/engine/layers` describe projection layouts, the PLE window, GDN recurrence, attention and sparse selection, expert routing, residuals, and graph capture and replay. The stack runs 30 GDN layers and 10 attention layers. External drafts can collect five intermediate representations during the same pass. The restore plan rolls the PLE window and 30 GDN states back to the accepted prefix.
 
 Rattle resolves weight names and quantization overrides, validates layouts and packs projection groups. It pairs LoRA tensors, checks their target layers and schedules the two products. It also drives vocabulary loading, the byte-pair merge heap, chat formatting, incremental UTF-8 decoding and token selection under JSON schema constraints. The host reads JSON and mapped files, runs PCRE2 and stores the vocabulary.
 
@@ -282,11 +293,11 @@ The runtime plans compute tensor strides, offsets and allocation sizes, walk dep
 
 The generation plans select the draft policy, control cancellation checks and track the remaining output budget. The prefix plans enumerate snapshot slots, restore cache state, split and search radix tree edges, probe disk checkpoints longer than the best in-memory match, and evict snapshots under byte and block limits. PLE row selection and prompt indexing use the low 64 bits of each wrapping operation. The host owns the tables, mapped files and snapshot contents.
 
-The prefill plan resumes from a cached prefix, separates the final prompt row, and schedules checkpoint saves and the first token. If the caller stops on that token, the plan returns before seeding the next draft. The proposal window bounds speculation by the verification partition and chooses between prompt lookup, MTP, and an external draft. The draft chain publishes the pending MTP state on a lookup hit and stops expanding guesses at a turn boundary.
+The prefill plan resumes from a cached prefix, separates the final prompt row, and schedules checkpoint saves and the first token. If the caller stops on that token, the plan returns before seeding the next draft. The proposal window bounds speculation by the verification partition and chooses between prompt lookup, native MTP and external drafts. The draft chain publishes the pending MTP state on a lookup hit and stops expanding guesses at a turn boundary.
 
 The decode round settles drafts before delivering accepted rows. Model execution coordinates capture and replay with state bindings, buffer dependencies and output ranges. The attention and router plans select dispatch dimensions and scratch space.
 
-The draft plan schedules MTP input projection, attention, expert routing, and residuals. It selects the short-window path only for text without adapters, with at most four rows reaching or crossing the end of the prompt. The graph plan chooses eager execution, capture, or replay for a given window. Rattle assigns unique exports, rebinds each dispatch in a fused graph, and schedules input moves and copies for unfused replay. Replay requires matching KV capacity, attention partition count, and sparse mode. Partition selection also limits the verification depth so a window never changes the reduction order of an earlier row.
+The native MTP draft plan schedules input projection, attention, expert routing and residuals. It selects the short-window path only for text without adapters, with at most four rows reaching or crossing the end of the prompt. The graph plan chooses eager execution, capture, or replay for a given window. Rattle assigns unique exports, rebinds each dispatch in a fused graph, and schedules input moves and copies for unfused replay. Replay requires matching KV capacity, attention partition count, and sparse mode. Partition selection also limits the verification depth so a window never changes the reduction order of an earlier row.
 
 The sampling plan selects forced, constrained, greedy, or stochastic draws and applies top-k, min-p, and top-p in order. The plan searches the cumulative probabilities for the selected token. Rattle applies bias and penalties and computes the cumulative probabilities with scalar FP64 arithmetic. Rattle ranks candidates with a heap and advances MT19937 twice for each uniform draw, even with a single candidate. Gabbro stores the generator state and supplies exponential and logarithm functions. The generation window stops at the first mismatch. Only tokens through that row update the thinking budget and penalty counts.
 
@@ -298,7 +309,7 @@ The depth plans price each legal verification window against serial decoding. Pr
 
 The scratch layout plan aligns operator and graph allocations to 256 bytes. The encoder plan prepares outputs, orders dispatches and inserts barriers for shared scratch storage. The host binds Metal buffers and submits commands. GDN capture and replay use the same plan to map checkpoint rows to graph inputs and outputs.
 
-The GDN projection shares a single affine dispatch across one to four rows. Multi-row verification writes the final state and retains keys, decay and FP32 update factors. On a rejection, the recovery kernel reconstructs the accepted prefix from the original state in the same arithmetic order. Text attention combines RMS normalization and rotary embedding while preserving the intermediate half rounding.
+The bundled GDN projection accepts one to eight rows. Native MTP verification uses up to four rows and joint DMTP verification can use all eight. Multi-row verification writes the final state and retains keys, decay and FP32 update factors. On a rejection, the recovery kernel reconstructs the accepted prefix from the original state in the same arithmetic order. Text attention combines RMS normalization and rotary embedding while preserving the intermediate half rounding.
 
 Grouped expert routing builds tile ranges directly from the route histogram and omits the per-route expert ID buffer. The grouped gate and up projections reuse an input tile and write only the gated result. Both target and draft decode can apply the expert residual before storing the four hidden streams. Draft HC packs compatible down and injection weights together and writes the activated and injection outputs in a single dispatch.
 
@@ -325,7 +336,7 @@ The generator specializes the KV reader for packed or plain storage and emits bu
 
 Eight Rattle helpers in `Gabbro/engine/kernels/tiles/helpers` handle expert offsets, tail reads, unpacking, panel initialization, loads, accumulation, gating and stores in the tiled matrix product. Four more handle transposed row loads, tile scaling, subtraction and recurrent state updates in GDN.
 
-The 80 Rattle bodies in `Gabbro/engine/kernels/decode` cover strided copies, ANE packing and scaling, embeddings, PLE, HC normalization and projections, affine and dense products, LoRA, GDN, QSA, attention and MoE. The [fragment generator](compiler/fragments.py) maps typed operations to Metal loads, stores, SIMD reductions and matrix instructions. The [dispatch generator](compiler/programs.py) lowers 81 functions from the packed MIR of `engine/dispatch.rt` into inline host calls. Rattle selects the grid, threadgroup size and buffer slots, including conditional layouts. `engine/dispatch.json` describes the host and device interfaces. `engine/constants.rt` supplies model dimensions, weight names, tokenizer patterns and grammar strings.
+The 94 Rattle bodies in `Gabbro/engine/kernels/decode` cover strided copies, ANE packing and scaling, embeddings, PLE, HC normalization and projections, affine and dense products, LoRA, GDN, QSA, attention, MoE and the DFlash2 and DMTP drafts. The [fragment generator](compiler/fragments.py) maps typed operations to Metal loads, stores, SIMD reductions and matrix instructions. The [dispatch generator](compiler/programs.py) lowers 101 functions from the packed MIR of `engine/dispatch.rt` into inline host calls. Rattle selects the grid, threadgroup size and buffer slots, including conditional layouts. `engine/dispatch.json` describes the host and device interfaces. `engine/constants.rt` supplies model dimensions, weight names, tokenizer patterns and grammar strings.
 
 Templates in `Gabbro/engine/metal` define Metal address spaces, scalar types and specialization parameters. `@model(name)` reads a numeric scalar from `Gabbro/engine/constants.rt`. Each `@kernel` produces an entry name and a signature. Each `@body` expands a Rattle function from packed MIR. The source digest covers templates as well as Rattle programs. Changes to templates alone can reuse existing MIR. The generator writes the ANE kernels to `rattle/ane_hybrid.metal` for offline compilation.
 
@@ -349,9 +360,33 @@ make -C ../Gabbro check-all MODEL=/path/to/qwen4
 
 `make engine` in Gabbro checks the backend and shared sources against `engine/toolchain.sha256` and rejects stale MIR sources. It emits `rattle/plans.s`, declarations, callback bindings, `rattle/decode.h`, `rattle/programs.h` and ten kernel headers under `src/gabbro/cpp/`. A normal Gabbro build verifies the checked-in artifacts and assembles the plans locally without a sibling checkout.
 
-The service and model checks link the same 238 Darwin ARM64 functions. Scalar calls use the C ABI with 32-bit or 64-bit unsigned arguments and results. Callback plans receive a context, a pointer to scalar arguments and a callback. Plans without scalar arguments receive a null argument pointer. The host maps opaque handles to typed, invocation-local slots using `engine/handles.json`. If a callback throws, the plan exits immediately and the host rethrows the exception. The host owns tensor storage and submits commands. Callbacks carry unsigned 32-bit and 64-bit integers and double-precision values in 64-bit words. The callback returns value bits in `x0` and an independent exception flag in `x1`. Standalone scalar FP64 calls use the Darwin floating-point registers. The ARM64 backend lowers `half_from_f32_bits` and `half_via_f32` to `fcvt` conversions. The latter rounds to FP32 before converting to FP16. `root_f32` uses single-precision `fsqrt`.
+The service and model checks link the same 240 Darwin ARM64 functions (235 model and runtime plans plus five shared state functions). Scalar calls use the C ABI with 32-bit or 64-bit unsigned arguments and results. Callback plans receive a context, a pointer to scalar arguments and a callback. Plans without scalar arguments receive a null argument pointer. The host maps opaque handles to typed, invocation-local slots using `engine/handles.json`. If a callback throws, the plan exits immediately and the host rethrows the exception. The host owns tensor storage and submits commands. Callbacks carry unsigned 32-bit and 64-bit integers and double-precision values in 64-bit words. The callback returns value bits in `x0` and an independent exception flag in `x1`. Standalone scalar FP64 calls use the Darwin floating-point registers. The ARM64 backend lowers `half_from_f32_bits` and `half_via_f32` to `fcvt` conversions. The latter rounds to FP32 before converting to FP16. `root_f32` uses single-precision `fsqrt`.
 
 `make formal-layers` runs the [ARM64 dispatch cases](tests/layers.cpp) and tests Metal source and offline libraries. `make verify-layers` also compares the generated files byte for byte with Gabbro. Gabbro's model checks reconstruct all 40 layers during prefill and check cache state, single-token decoding, verification widths two through four, 160 graph captures and 200 replays. These checks do not prove floating-point equivalence.
+
+### Speculative decoding
+
+A verification window includes one known token plus the proposed continuation. The [decode plan](https://github.com/Ryuchen/Gabbro/blob/develop/engine/layers/decode_round.rt) commits the matching prefix before delivering tokens to the caller. Only target sampling advances the random stream.
+
+| Path | Candidate generation | Target verification |
+| --- | --- | --- |
+| Native MTP | Chain up to three predictions on the GPU. The cost policy can shorten the chain or choose serial decoding. | Up to four rows. The target uses the full vocabulary even when proposals use a shortlist. |
+| DFlash2 | Project five target features into the external draft. Gabbro can offload prompt context and KV projections to the Apple Neural Engine. | Up to two four-row segments. The second runs only after the first passes and the boundary token matches. |
+| DMTP | Use the MTP head for the first candidate. Condition a five-layer Metal draft on that prediction and propose up to six further candidates. | One joint window of up to eight rows. A rejection restores the accepted GDN and PLE state and preserves the QSA history needed for the next block. |
+
+The [DMTP block](https://github.com/Ryuchen/Gabbro/blob/develop/engine/layers/dmtp_block.rt) uses the known token, the first prediction and six consecutive mask IDs. Gabbro collects features from layers 0, 10, 20, 30 and 39. Six new Rattle kernels handle input conditioning, convolution, rotary embedding, attention, gating and history updates. Four draft layers use sliding attention and the fifth reads the full confirmed context.
+
+The [adaptive router](https://github.com/Ryuchen/Gabbro/blob/develop/engine/layers/dmtp_route.rt) compares moving averages of microseconds per emitted token. It samples both paths when the window permits, probes the alternative every 16 rounds and chooses native MTP when fewer than four candidate slots remain. Fixed-depth requests can use DMTP with as few as two slots.
+
+The Metal backend specializes bounded loops, converts Boolean indices to `u32` and preserves explicit half-precision rounding at gate boundaries. [Token selection](kernels/top_token.rt) can reduce packed candidates or emit a score and index per partition. The target resolves ties in favor of the lower token ID.
+
+#### Integration evidence
+
+- **Compiler and dispatch.** `make verify-layers` checks generated artifacts, executes ARM64 tests for routing and segment boundaries, and runs selected kernels from source and offline Metal libraries. The tests exercise shared ANE tile scheduling through callbacks.
+- **On-device generation.** Gabbro's native and MLX fingerprints matched across 1,526 lines. Additional M1 Max checks covered all eight rollback lengths, a 4,096-token prompt and seeded sampling. A separate FP32 calculation on a small fixture reproduced the six tail candidates with a final hidden-state relative L2 error of 0.14%. The fixture used a fixed first candidate and shared target scores.
+- **Throughput.** Across 96 measured oQ4e requests, every configuration produced the same token IDs for a given prompt. Three-candidate DMTP reached 55.0 decode tokens/s versus 41.4 for DFlash2 and 64.2 for native MTP at the same depth. Native adaptive MTP led at 70.0 tokens/s. See [Gabbro's benchmark table and methodology](https://github.com/Ryuchen/Gabbro/blob/develop/README.md#m1-max-results).
+
+These are measurements on one M1 Max. The [proof scope](#verification-scope) covers selected integer properties. Full-model equivalence, maximum-context execution and end-to-end parity with the upstream CUDA implementation remain open.
 
 ### Replay a mask graph
 
