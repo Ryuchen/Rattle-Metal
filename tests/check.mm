@@ -154,7 +154,7 @@ void check_gates(GPU& gpu) {
         double expected = exp(-exp(double(log_a[i % 32])) * log1p(exp(x)));
         double gate = 1 / (1 + exp(-double(b[i])));
         if (!(abs(static_cast<float*>(decay.contents)[i] - expected) < 0.001 &&
-              abs(double(static_cast<Half*>(beta.contents)[i]) - gate) < 0.001))
+              static_cast<Half*>(beta.contents)[i] == Half(gate)))
             throw runtime_error("GDN activation mismatch at " + to_string(i));
     }
     vector<Half> query(tokens * 16 * 512, -12), values(tokens * 16 * 256);
@@ -166,8 +166,9 @@ void check_gates(GPU& gpu) {
     auto y = gpu.output(values.size() * sizeof(Half));
     gpu.run(@"gate_heads", {16, tokens, 1}, 256, {gpu.input(query), gpu.input(values), y});
     for (unsigned i = 0; i < values.size(); ++i) {
-        double expected = (int(i % 31) - 15) / 16.0 / (1 + exp(-double(b[i % b.size()])));
-        if (!(abs(double(static_cast<Half*>(y.contents)[i]) - expected) < 0.001))
+        Half gate = Half(1 / (1 + exp(-double(b[i % b.size()]))));
+        Half expected = Half((int(i % 31) - 15) / 16.0 * gate);
+        if (static_cast<Half*>(y.contents)[i] != expected)
             throw runtime_error("Attention gate mismatch at " + to_string(i));
     }
     puts("PASS GDN decay and beta, Attention gate and head layout");

@@ -20,7 +20,7 @@ xcrun clang++ -std=c++20 -arch arm64 -Wall -Wextra -Werror tests/layers.cpp "$ou
     "$out/prefill.o" "$out/checkpoint.o" "$out/proposal_window.o" "$out/draft_chain.o" \
     "$out/graph_slots.o" "$out/graph_fence.o" "$out/graph_unpack.o" "$out/model_pass.o" \
     "$out/router_layout.o" "$out/attention_dispatch.o" "$out/decode_round.o" \
-    "$out/dense_parts.o" "$out/decode_window.o" -o "$out/dispatch"
+    "$out/dense_parts.o" "$out/decode_window.o" "$out/ane_shared_tiles.o" -o "$out/dispatch"
 "$out/dispatch"
 cat "$out/gdn_gate.metal" "$out/gdn_update.metal" "$out/rotate_heads.metal" \
     "$out/gate_heads.metal" "$out/gdn_activation.metal" "$out/accepted_history.metal" \

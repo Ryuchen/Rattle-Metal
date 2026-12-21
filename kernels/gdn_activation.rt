@@ -12,7 +12,6 @@ unsafe extern "Rattle" {
     safe fn absolute(x: f32) -> f32;
     safe fn precise_half_exp(x: f32) -> f32;
     safe fn add_half(x: f32, y: f32) -> f32;
-    safe fn div_half(x: f32, y: f32) -> f32;
     safe fn put_beta(i: u32, x: f32);
 }
 
@@ -27,7 +26,7 @@ pub fn gdn_activation(head: u32, row: u32, plane: u32) {
     let softplus = round_half(positive(x) + correction);
     put_decay(i, precise_exp(-1.0f32 * precise_exp(log_decay(head)) * softplus));
     let b = beta_input(i);
-    let tail = div_half(1.0f32, add_half(1.0f32, precise_half_exp(absolute(b))));
+    let tail = 1.0f32 / (1.0f32 + precise_half_exp(absolute(b)));
     let mut beta = 1.0f32 - tail;
     if b < 0.0f32 { beta = tail; }
     put_beta(i, beta);

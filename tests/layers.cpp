@@ -16,6 +16,13 @@ static Trace events;
 static unsigned lookup_result, proceed = 1, guesses;
 using std::to_string;
 extern "C" {
+void rattle_ane_shared_tiles(unsigned, unsigned, unsigned);
+void rattle_launch_tile(unsigned first, unsigned count) {
+    events.push_back("launch " + to_string(first) + "/" + to_string(count));
+}
+void rattle_submit_routed() { events.push_back("routed"); }
+void rattle_merge_tile(unsigned first) { events.push_back("merge " + to_string(first)); }
+void rattle_complete_group() { events.push_back("complete"); }
 unsigned rattle_decode_window(unsigned, unsigned, unsigned, unsigned);
 unsigned rattle_dense_parts(unsigned, unsigned, unsigned);
 unsigned rattle_decode_round(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
@@ -423,6 +430,10 @@ void rattle_finish() { ++finished; }
 }
 
 int main() {
+    rattle_ane_shared_tiles(1027, 512, 2);
+    assert(events == Trace({"launch 0/512", "routed", "merge 0", "launch 512/512",
+                            "merge 512", "complete", "launch 1024/3", "merge 1024"}));
+    events.clear();
     assert(rattle_decode_window(63, 64, 1, 0) == 0);
     assert(rattle_decode_window(64, 64, 1, 0) == 1);
     assert(rattle_decode_window(64, 64, 4, 0) == 0);
