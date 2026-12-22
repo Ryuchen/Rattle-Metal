@@ -93,6 +93,7 @@ def compile_items(sources, work, output, compiler=None, traits=None):
     roots = set()
     sections = []
     statics = {}
+    writable_ids = set()
     report = {
         "sources": [],
         "skipped": [],
@@ -110,7 +111,9 @@ def compile_items(sources, work, output, compiler=None, traits=None):
                 label, marker, contents = section.partition(" bytes ")
                 report["data"].append(label)
                 if marker and not contents.endswith(" unsupported"):
-                    ident = label.split()[1]
+                    fields = label.split()
+                    ident = fields[1]
+                    writable = len(fields) > 2 and fields[2] == "w"
                     length, *values = contents.split()
                     if (
                         not ident.isdecimal()
@@ -119,6 +122,8 @@ def compile_items(sources, work, output, compiler=None, traits=None):
                     ):
                         raise ValueError(f"invalid static {ident}")
                     statics[ident] = bytes(map(int, values))
+                    if writable:
+                        writable_ids.add(ident)
             else:
                 if (not compiler or source.parent == compiler) and section.startswith(
                     "fn "
@@ -191,8 +196,20 @@ def compile_items(sources, work, output, compiler=None, traits=None):
         raise ValueError("no compilable library functions")
     data = [".section __TEXT,__const"]
     for ident, content in statics.items():
+        if ident in writable_ids:
+            continue
         data.append(f"L_rattle_static_{ident}:")
         data.append(".byte " + (",".join(map(str, content)) or "0"))
+    if writable_ids:
+        # Writable cells live in a writable section, aligned to their width;
+        # read-only constants above stay byte-packed as before.
+        data.append(".section __DATA,__data")
+        for ident in sorted(writable_ids):
+            content = statics[ident]
+            if len(content) in (2, 4, 8):
+                data.append(f".balign {len(content)}")
+            data.append(f"L_rattle_static_{ident}:")
+            data.append(".byte " + (",".join(map(str, content)) or "0"))
     report["byte_statics"] = list(statics)
     out = work / "library.o"
     subprocess.run(

@@ -9,7 +9,7 @@ from RattleReference.Names.Items use Items, item
 from RattleReference.Encoding.BuiltIn use Definition, of_code, of_impl, of_static, of_thread_local, of_type
 from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
-    List, String, Text, [], accepted, false, digits_of, get_or, length, map, none, refused, some, suc, take, text, zero, ℕ, ◌-◌, ◌∷◌
+    List, String, Text, [], accepted, false, digits_of, get_or, length, map, none, refused, some, suc, take, text, zero, ℕ, ◌-◌, ◌+◌, ◌/◌, ◌%◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Crates use compile_crate
 from RattleReference.Program.Linking use Compiled, no_crates
@@ -288,6 +288,64 @@ byte_values (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.u8) n) rest) =
     " " ++ num n ++ byte_values rest
 byte_values _ = " unsupported"
 
+-- Little-endian bytes of a scalar value, least significant first.
+abbrev le_rec : ℕ → ℕ → String
+le_rec (suc zero) bits = num (bits % 256)
+le_rec (suc k) bits = num (bits % 256) ++ " " ++ le_rec k (bits / 256)
+le_rec zero bits = ""
+
+-- Byte length of an all-u8 chain; any other element yields 0. A wrong count
+-- is harmless because u8_values marks such chains " unsupported", and the
+-- collector skips those before validating the declared length.
+abbrev u8_count : Mir.Constants → ℕ
+u8_count Mir.no_constants = 0
+u8_count (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.u8) _) rest) =
+    suc zero + u8_count rest
+u8_count _ = 0
+
+abbrev u8_values : Mir.Constants → String
+u8_values Mir.no_constants = " unsupported"
+u8_values (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.u8) n) rest) =
+    " " ++ num n ++ u8_values rest
+u8_values _ = " unsupported"
+
+-- Bytes for a non-writable scalar constant of a concrete type.
+abbrev scalar_bytes : Mir.Constant → String
+scalar_bytes (Mir.scalar_constant (Mir.int Mir.u8) n) = " bytes 1 " ++ num n
+scalar_bytes (Mir.scalar_constant (Mir.int Mir.i8) n) = " bytes 1 " ++ num n
+scalar_bytes (Mir.scalar_constant Mir.bool b) = " bytes 1 " ++ num b
+scalar_bytes (Mir.scalar_constant (Mir.int Mir.u16) n) = " bytes 2 " ++ le_rec 2 n
+scalar_bytes (Mir.scalar_constant (Mir.int Mir.i16) n) = " bytes 2 " ++ le_rec 2 n
+scalar_bytes (Mir.scalar_constant (Mir.int Mir.u32) n) = " bytes 4 " ++ le_rec 4 n
+scalar_bytes (Mir.scalar_constant (Mir.int Mir.i32) n) = " bytes 4 " ++ le_rec 4 n
+scalar_bytes (Mir.scalar_constant (Mir.int Mir.u64) n) = " bytes 8 " ++ le_rec 8 n
+scalar_bytes (Mir.scalar_constant (Mir.int Mir.i64) n) = " bytes 8 " ++ le_rec 8 n
+scalar_bytes (Mir.scalar_constant Mir.usize n) = " bytes 8 " ++ le_rec 8 n
+scalar_bytes (Mir.scalar_constant Mir.isize n) = " bytes 8 " ++ le_rec 8 n
+scalar_bytes (Mir.scalar_constant Mir.raw_pointer n) = " bytes 8 " ++ le_rec 8 n
+scalar_bytes (Mir.scalar_constant Mir.non_null n) = " bytes 8 " ++ le_rec 8 n
+scalar_bytes _ = ""
+
+-- Writable cells: exactly one scalar field, or an all-u8 chain. Mixed-width
+-- chains and nested aggregates need layout/padding rules and stay unemitted.
+abbrev writable_initial : Mir.Constant → String
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.u8) n) Mir.no_constants)) = " w bytes 1 " ++ num n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.i8) n) Mir.no_constants)) = " w bytes 1 " ++ num n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant Mir.bool b) Mir.no_constants)) = " w bytes 1 " ++ num b
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.u16) n) Mir.no_constants)) = " w bytes 2 " ++ le_rec 2 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.i16) n) Mir.no_constants)) = " w bytes 2 " ++ le_rec 2 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.u32) n) Mir.no_constants)) = " w bytes 4 " ++ le_rec 4 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.i32) n) Mir.no_constants)) = " w bytes 4 " ++ le_rec 4 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.u64) n) Mir.no_constants)) = " w bytes 8 " ++ le_rec 8 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant (Mir.int Mir.i64) n) Mir.no_constants)) = " w bytes 8 " ++ le_rec 8 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant Mir.usize n) Mir.no_constants)) = " w bytes 8 " ++ le_rec 8 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant Mir.isize n) Mir.no_constants)) = " w bytes 8 " ++ le_rec 8 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant Mir.raw_pointer n) Mir.no_constants)) = " w bytes 8 " ++ le_rec 8 n
+writable_initial (Mir.aggregate_constant _ zero (Mir.next_constant (Mir.scalar_constant Mir.non_null n) Mir.no_constants)) = " w bytes 8 " ++ le_rec 8 n
+writable_initial (Mir.aggregate_constant _ zero values) =
+    " w bytes " ++ num (u8_count values) ++ u8_values values
+writable_initial _ = ""
+
 abbrev byte_data : Mir.Static → String
 byte_data st = elim st.writable [
   | false ↦ elim st.terms [
@@ -299,9 +357,9 @@ byte_data st = elim st.writable [
           ]
           | _ ↦ ""
         ]
-    | _ ↦ ""
+    | _ ↦ scalar_bytes st.initial
   ]
-  | _ ↦ ""
+  | _ ↦ writable_initial st.initial
 ]
 
 abbrev pub definitions : Items → List Definition → String
