@@ -172,7 +172,7 @@ The [Darwin target](compiler/Darwin.antt) uses little-endian 64-bit pointers, up
 
 ## Bootstrap results
 
-The [upstream bootstrap](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source) completed on Linux x86-64 with AVX2 and 32 GiB of memory. The Stage 4 and Stage 5 output directories matched byte for byte. On macOS, the reference frontend translated the seven standard library packages through typed MIR. The Darwin backend still needs more language and runtime support to build the compiler itself.
+The [upstream bootstrap](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source) completed on Linux x86-64 with AVX2 and 32 GiB of memory. The Stage 4 and Stage 5 output directories matched byte for byte. On macOS, the reference frontend translated the seven standard library packages and all sixty-nine compiler packages through typed MIR; both ranges hash-match the Linux reference exactly. The Darwin backend now emits native code across the whole manifest, but building the compiler itself still requires broader layout models, ARM64 instruction coverage, and MIR expression support.
 
 | Comparison at upstream commit `3237c149` | Result |
 | --- | ---: |
@@ -180,8 +180,11 @@ The [upstream bootstrap](https://github.com/anthropics/rattle/blob/3237c1496bb75
 | Translation batches on macOS / Linux | 232 / 938 |
 | Matching MIR definitions | 27,488 |
 | Matching skipped items and reasons | 146 |
+| Items processed across the 69 compiler packages (`std_lemmas` through `bootstrap`) | 33,620 |
+| Matching MIR definitions (compiler side) | 41,243 |
+| Matching skipped items and reasons (compiler side) | 0 |
 
-Of the 17,455 function definitions, the Darwin backend emitted **2,474 ARM64 entry points**, deferred 7,179 generic templates for specialization, and could not compile 7,802 functions. Common obstacles include opaque types, unsupported MIR expressions, and unresolved library calls. The [object test](tests/library.c) calls nine core functions and four allocation functions. It checks alignment, zeroing, empty allocations, and prefix preservation across resizing and allocation failure. Most emitted functions have yet to be exercised individually.
+Of the 17,455 standard library function definitions, the Darwin backend emitted **2,873 ARM64 entry points**, deferred 7,179 generic templates for specialization, and could not compile 7,403 functions. Common obstacles include opaque types, unsupported MIR expressions, and unresolved library calls; scalar and writable static data now encode correctly, which cut missing-static failures from 509 to 158. The [object test](tests/library.c) calls nine core functions and four allocation functions. It checks alignment, zeroing, empty allocations, and prefix preservation across resizing and allocation failure. Most emitted functions have yet to be exercised individually.
 
 ### Reproduce the standard library checks
 
@@ -212,7 +215,7 @@ PASS 31672 items, 27488 MIR definitions, 146 identical skips
 
 If you have multiple translation caches, pass `BODIES=.build/bodies/<digest>` to `make compare-std` and `make std-objects` to select one.
 
-### Translate the first compiler packages on Darwin
+### Translate the full compiler on Darwin
 
 For the full compiler comparison, use the Linux reference directory containing `Crate_std_lemmas`, `Ends`, and the numbered `Mir` files through `bootstrap`. The comparison reads the complete package list from the local bootstrap manifest. Kernel generation does not require a self-hosted Darwin compiler.
 
@@ -222,11 +225,11 @@ make compare-compiler LINUX_STAGE1=/path/to/bootstrap.work
 make compiler-objects
 ```
 
-In the first twelve-package run, the frontend translated `std_lemmas`, `goal_lemmas`, `limits`, `base`, `encoding`, `stack`, `mir`, `memo`, `walk`, `pool`, `parallel`, and `types` in 19 batches. All 5,784 items matched Linux across 7,244 MIR definitions with no skips. The driver reads each package's item range from the Darwin name resolver and translates up to 512 items at a time. This keeps the `types` translation within AnTT's default 8 GiB limit per task.
+The frontend translates all sixty-nine packages from `std_lemmas` through `bootstrap` in 118 batches of at most 512 items each; every batch is staged atomically, so a rerun reuses completed ranges and translates only what is missing. All 33,620 items match the Linux reference across 41,243 MIR definitions with no skips. The 512-item window keeps packages like `types` within AnTT's default 8 GiB per-task limit; large packages such as `driver` exceed it and need a raised `--memory-limit` on rerun.
 
-Of the 4,045 function definitions, the Darwin backend emitted 824 ARM64 entry points, deferred 369 generic templates, and could not compile 2,852 functions. Of those, 1,829 depend on opaque layouts. The [native test](tests/compiler.c) links the Mach-O object and calls eighteen functions covering configuration, item IDs, decoding error construction and borrowed field access, a MIR reader, a list of byte constants, a borrowed list element, both bounds of a parallel work range (`Cut`), integer classification, language defaults, and type table indices.
+Of the 25,645 compiler-package function definitions, the Darwin backend emitted 6,533 ARM64 entry points, deferred 772 generic templates for specialization, and could not compile 18,340 functions. Of those, 7,652 depend on unknown layouts, 4,720 hit unsupported ARM64 or MIR constructs, 3,304 have unknown result types, and 342 reference statics that are undefined upstream; the rest are frame, scalar, struct-field, and type-shape gaps. The [native test](tests/compiler.c) links the Mach-O object and calls eighteen functions covering configuration, item IDs, decoding error construction and borrowed field access, a MIR reader, a list of byte constants, a borrowed list element, both bounds of a parallel work range (`Cut`), integer classification, language defaults, and type table indices.
 
-Use `COMPILER_BODIES=.build/compiler-bodies/<digest>` to select a specific translation for comparison or compilation. The object and JSON report are in `.build/compiler/`. The source and skip lists include the seven standard library packages used to resolve dependencies. Function counts cover only the twelve compiler packages. Building a self-hosted Darwin compiler still requires the remaining packages and broader MIR support.
+Use `COMPILER_BODIES=.build/compiler-bodies/<digest>` to select a specific translation for comparison or compilation. The object and JSON report are in `.build/compiler/`. The source list also includes the batches of the seven standard library packages, which the compiler translations resolve dependencies against, but function counts cover only the sixty-nine compiler packages. Translation is complete end to end; what remains before a self-hosted Darwin compiler is emit-side work on those 18,340 deferred functions.
 
 
 ### Use MIR from the upstream compiler
